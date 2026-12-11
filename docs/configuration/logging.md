@@ -167,7 +167,7 @@ anchor lacks. See [`%config(...)%`](environment-variables.md#config-reusing-a-va
 | `connection` | *(required)* | Doctrine parameters, or a `dsn:` |
 | `level` | `Monolog\Level::Warning` | Minimum severity to record |
 | `bubble` | `true` | Whether records continue to handlers below |
-| `buffer` | `true` | Hold records in memory, write them in one go at shutdown (one statement per 71 records) |
+| `buffer` | `true` | Hold records in memory, write them in one go at shutdown (one statement per 66 records) |
 | `buffer_limit` | `0` | Flush early once this many records are held (`0` = at shutdown) |
 | `retention_days` | `0` | Delete rows older than this (`0` = keep forever) |
 | `prune_probability` | `0.01` | Chance per flush of running that delete |
@@ -177,8 +177,8 @@ anchor lacks. See [`%config(...)%`](environment-variables.md#config-reusing-a-va
 ### The columns
 
 The value of a table is what can be asked of it, so the eight context keys the firewall
-puts on every record each get their own column. Everything else lands in `context` as
-JSON, so nothing is lost.
+puts on every record each get their own column, and so does the verdict. Everything else
+lands in `context` as JSON, so nothing is lost.
 
 | Column | Source |
 |---|---|
@@ -193,6 +193,7 @@ JSON, so nothing is lost.
 | `plugin_type` | the plugin class, which is stable where the name is not |
 | `method`, `path`, `host` | what was asked for |
 | `user_agent` | |
+| `outcome` | what the firewall did: see [The `outcome` column](#the-outcome-column). `NULL` on records that are not a verdict |
 | `context` | everything not promoted to a column, as JSON |
 
 `logged_at`, `client_ip`, `plugin_type` and `plugin_name` are indexed, because every
@@ -222,6 +223,55 @@ SELECT COUNT(*) FROM firewall_log WHERE plugin_name = 'known-bad-ranges';
 SELECT logged_at, level, message, path FROM firewall_log
 WHERE client_ip = '203.0.113.5' ORDER BY logged_at DESC;
 ```
+
+### The `outcome` column
+
+Every record that is a verdict carries one word saying which, so counting what a rule did
+is a `GROUP BY` rather than a match on message text:
+
+| `outcome` | Record | Level |
+|---|---|---|
+| `blocked` | `Request blocked by plugin` | warning |
+| `blocklist` | `Repeat Offender`: a client already on the block list, refused | debug |
+| `challenged` | `Sending challenge response` | warning |
+| `redirected` | `Sending redirect response` | notice |
+| `held` | `Request held` (tarpit) | info |
+| `lockdown` | `Request refused: site is in lockdown` | warning |
+| `recorded` | `Client recorded without being refused` | warning |
+| `marked` | `Request marked` | info |
+| `observed` | `Rule matched in observe mode - not enforced` | warning |
+| `would_block`, `would_challenge`, `would_redirect`, `would_hold`, `would_blocklist` | the `(log mode)` lines of `global.mode: log` | warning |
+| `would_lockdown` | the lockdown line, in `global.mode: log` | warning |
+
+One record per request carries it: a block also writes `Sending blocking response`, and that
+line has no outcome, so nothing is counted twice. The level column shows which of these the
+default `level: Monolog\Level::Warning` keeps; lower `level` to keep the rest.
+
+```sql
+-- What did each rule do this week?
+SELECT plugin_name, outcome, COUNT(*) AS requests
+FROM firewall_log
+WHERE logged_at >= UNIX_TIMESTAMP() - 604800 AND outcome IS NOT NULL
+GROUP BY plugin_name, outcome
+ORDER BY plugin_name, requests DESC;
+```
+
+An index on `(logged_at, plugin_name, outcome)` answers that from the index alone.
+
+**Enforced challenges are logged at `warning` from 2.39.0.** They were `notice`, below this
+handler's default level, so a site that relies on challenges could count its blocks,
+observed matches and log-mode matches per rule, but not the challenges, which were often
+the commonest verdict of all. Raising the level means more rows on a challenge-heavy site:
+one per challenge served. The retention prune
+[keeps pace with whatever is written](#retention), but a site that challenges heavily and
+keeps a long `retention_days` should expect the table to grow accordingly.
+
+**A table from before 2.39.0 has no `outcome` column** until
+[`bin/firewall-migrate`](../how-to/schema-migrations.md) adds it. Until then, the first
+verdict written finds the column missing, the row is written with the outcome inside
+`context` instead, and the handler says so through the PHP error log, once per process. Nothing stops
+being logged. Rows written before the migration are not backfilled: their outcome stays in
+`context`, or for rows older than 2.39.0, in the message alone.
 
 Values on the [redaction list](#sensitive-value-redaction) are replaced before the write,
 not after. A table is a more durable place to leak a session cookie than a file that
@@ -303,7 +353,7 @@ lines are exactly the ones under attack. Two defaults follow from that:
   every allowed request, which is a load test you did not mean to run.
 - **`buffer` defaults to `true`.** Records are held in memory and written when the handler
   closes, which PHP does on a normal shutdown and on the `exit()` a blocking response ends
-  on. They go in multi-row `INSERT`s of up to 71 rows, so a request that logged a dozen
+  on. They go in multi-row `INSERT`s of up to 66 rows, so a request that logged a dozen
   lines costs one round trip, not twelve. A fatal error skips destructors and loses the
   buffered records; `buffer: false` pays a round trip per record to avoid that.
 
