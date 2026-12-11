@@ -14,6 +14,7 @@ namespace Kanopi\Firewall\Diagnostics;
 use Kanopi\Firewall\Challenge\ChallengePage;
 use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Page\BlockPage;
+use Kanopi\Firewall\Plugins\IpAddress;
 use Kanopi\Firewall\Plugins\PluginInterface;
 use Kanopi\Firewall\Utility\Config;
 use Kanopi\Firewall\Utility\Connections;
@@ -777,27 +778,27 @@ class ConfigLinter
         $blocks = [];
 
         foreach ($plugins as $plugin) {
-            $rules = $this->enforcedRuleList($plugin);
-            if ($rules === null) {
+            $matcher = $this->enforcedMatcher($plugin);
+            if ($matcher === null) {
                 continue;
             }
 
             $response = $plugin['response'] ?? 'block';
             if ($response === 'block') {
-                $blocks[] = [$plugin, $rules];
+                $blocks[] = [$plugin, $matcher];
             } elseif (is_string($response) && isset($earlier[$response])) {
-                $earlier[$response][] = [$plugin, $rules];
+                $earlier[$response][] = [$plugin, $matcher];
             }
         }
 
         $findings = [];
 
         foreach ($earlier as $response => $rules) {
-            foreach ($rules as [$rule, $ruleList]) {
+            foreach ($rules as [$rule, $matcher]) {
                 $hidden = [];
 
-                foreach ($blocks as [$block, $blockRules]) {
-                    if (RuleOverlap::canBothMatch($this->classOf($rule), $ruleList, $this->classOf($block), $blockRules)) {
+                foreach ($blocks as [$block, $blockMatcher]) {
+                    if ($this->canBothMatch($rule, $matcher, $block, $blockMatcher)) {
                         $hidden[] = '"' . $this->nameOf($block) . '"';
                     }
                 }
@@ -834,6 +835,78 @@ class ConfigLinter
     }
 
     /**
+     * What a rule matches on, if it enforces and the linter can read it.
+     *
+     * A rule list, as `RuleOverlap` reads one; or an `IpAddress` rule's address
+     * list (#503). Anything else -- `Crs`, `RateLimit`, a plugin's own config shape
+     * -- is not compared.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array{0: string, 1: array<int, mixed>}|null
+     *   `rules` or `addresses`, and the list.
+     */
+    private function enforcedMatcher(array $plugin): ?array
+    {
+        $rules = $this->enforcedRuleList($plugin);
+        if ($rules !== null) {
+            return ['rules', $rules];
+        }
+
+        if ($this->classOf($plugin) !== IpAddress::class || !$this->enforces($plugin)) {
+            return null;
+        }
+
+        $addresses = $plugin['config'] ?? null;
+
+        return is_array($addresses) && array_is_list($addresses) && $addresses !== [] ? ['addresses', $addresses] : null;
+    }
+
+    /**
+     * Whether two rules can provably match one request.
+     *
+     * @param array<string, mixed> $a
+     *   A declared rule.
+     * @param array{0: string, 1: array<int, mixed>} $matcherA
+     *   What it matches on.
+     * @param array<string, mixed> $b
+     *   Another.
+     * @param array{0: string, 1: array<int, mixed>} $matcherB
+     *   What that matches on.
+     */
+    private function canBothMatch(array $a, array $matcherA, array $b, array $matcherB): bool
+    {
+        [$kindA, $listA] = $matcherA;
+        [$kindB, $listB] = $matcherB;
+
+        return match (true) {
+            $kindA === 'rules' && $kindB === 'rules' => RuleOverlap::canBothMatch($this->classOf($a), $listA, $this->classOf($b), $listB),
+            $kindA === 'addresses' && $kindB === 'addresses' => RuleOverlap::canBothMatchAddresses($listA, $listB),
+            $kindA === 'addresses' => RuleOverlap::canMatchBesideAddresses($listA, $this->classOf($b), $listB),
+            default => RuleOverlap::canMatchBesideAddresses($listB, $this->classOf($a), $listA),
+        };
+    }
+
+    /**
+     * Whether a rule is enabled and enforcing: a `mode: log` rule serves nothing.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     */
+    private function enforces(array $plugin): bool
+    {
+        if (!($plugin['enable'] ?? true)) {
+            return false;
+        }
+
+        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+        $mode = $metadata['mode'] ?? null;
+
+        return !is_string($mode) || strtolower(trim($mode)) !== 'log';
+    }
+
+    /**
      * A plugin's rule list, as it runs, if it enforces and is a rule list at all.
      *
      * @param array<string, mixed> $plugin
@@ -845,13 +918,7 @@ class ConfigLinter
      */
     private function enforcedRuleList(array $plugin): ?array
     {
-        if (!($plugin['enable'] ?? true)) {
-            return null;
-        }
-
-        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
-        $mode = $metadata['mode'] ?? null;
-        if (is_string($mode) && strtolower(trim($mode)) === 'log') {
+        if (!$this->enforces($plugin)) {
             return null;
         }
 

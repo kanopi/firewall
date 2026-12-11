@@ -1387,7 +1387,15 @@ class ConfigLinterTest extends AbstractTestCase
             'a record rather than a challenge' => [['config' => $search, 'response' => 'record'], ['config' => $headless]],
             'a block whose config is not a rule list' => [
                 ['config' => $search],
-                ['config' => ['203.0.113.9'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],
+                ['config' => ['942100'], 'plugin' => \Kanopi\Firewall\Plugins\Crs::class],
+            ],
+            'an address block in log mode' => [
+                ['config' => $search],
+                ['config' => ['203.0.113.0/24'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class, 'metadata' => ['mode' => 'log']],
+            ],
+            'an address block that matches nothing' => [
+                ['config' => $search],
+                ['config' => ['not-an-address', '10.0.0.0/33'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],
             ],
             'a block with no rules' => [['config' => $search], ['config' => []]],
             'a block whose rules are a map' => [['config' => $search], ['config' => ['a' => 'path:/x']]],
@@ -1459,6 +1467,48 @@ class ConfigLinterTest extends AbstractTestCase
                 '!header.user-agent@contains:Lightpanda',
             ]]], ['metadata' => ['redirect_to' => '/news']]),
             $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+        ]));
+    }
+
+    /**
+     * Address rules take part too (#503).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>, 2: bool}>
+     */
+    public static function addressOverlapProvider(): array
+    {
+        $ip = static fn(array $config): array => ['plugin' => \Kanopi\Firewall\Plugins\IpAddress::class, 'config' => $config];
+        $url = static fn(array $config): array => ['config' => $config];
+
+        return [
+            'a subnet blocked inside a challenged range' => [$ip(['198.51.100.0/22']), $ip(['198.51.101.0/24']), true],
+            'separate ranges' => [$ip(['198.51.100.0/24']), $ip(['203.0.113.0/24']), false],
+            'a path challenge beside an address block' => [$url(['path@starts_with:/search']), $ip(['203.0.113.9']), true],
+            'an address challenge beside a user-agent block' => [$ip(['203.0.113.0/24']), $url(['header.user-agent@contains:Lightpanda']), true],
+            'an ASN challenge beside an address block: the ASN comes from the address' => [
+                ['plugin' => \Kanopi\Firewall\Plugins\Asn::class, 'config' => ['asn:16509']],
+                $ip(['203.0.113.0/24']),
+                false,
+            ],
+            'an ASN or a path: the path alone is enough' => [
+                ['plugin' => \Kanopi\Firewall\Plugins\Asn::class, 'config' => ['asn:16509', 'path@starts_with:/search']],
+                $ip(['203.0.113.0/24']),
+                true,
+            ],
+            'a forwarding header decides the address too' => [$url(['header.X-Forwarded-For@contains:10.']), $ip(['203.0.113.0/24']), false],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     * @param array<string, mixed> $block
+     */
+    #[DataProvider('addressOverlapProvider')]
+    public function testAddressRulesAreCompared(array $challenge, array $block, bool $reported): void
+    {
+        $this->assertCount($reported ? 1 : 0, $this->overlaps([
+            array_replace($this->bucketRule('challenged', 'challenge', []), $challenge),
+            array_replace($this->bucketRule('blocked', 'block', []), $block),
         ]));
     }
 

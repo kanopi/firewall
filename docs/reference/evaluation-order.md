@@ -106,6 +106,19 @@ A challenge in front of a redirect is not reported. A solved challenge skips the
 bucket, so the visitor still reaches the redirect afterwards; challenging before redirecting
 is usually the point.
 
+Both checks read rule lists and `IpAddress` rules:
+
+- **Two address rules** overlap when their entries share an address: a single address, a
+  CIDR block or an IPv4 `start-end` range, read as the plugin reads them. A subnet blocked
+  inside a challenged range is reported.
+- **An address rule beside a rule list** overlaps when the rule list can match without
+  testing anything derived from the address. The path, the method and ordinary headers
+  are independent of it. A plugin's own variable (an ASN, a country, a verified bot) and the
+  forwarding headers (`X-Forwarded-For` and the like) are not, so those aren't reported.
+- **`RateLimit` and `Crs` aren't compared.** Whether a rate limit fires depends on a count
+  no configuration shows, and CRS matches request bodies against its own rule set.
+- **Rules loaded from a `source`** aren't compared yet ([#502](https://github.com/kanopi/firewall/issues/502)).
+
 ### A challenge rule beats a block rule on the same request
 
 The challenge bucket runs at step 8 and the block bucket at step 10, so a request that matches
