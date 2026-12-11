@@ -262,15 +262,14 @@ Blocks common malicious PHP files, attack patterns, and suspicious URLs includin
 
 ## Pantheon Platform Presets
 
-Three presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. The storage and logging presets read Pantheon's `PRESSFLOW_SETTINGS` / filesystem conventions, so neither does anything useful anywhere else, but they fail differently, and the difference matters:
+Two presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. A third, `logging-pantheon.yml`, is [retired](#logging-pantheonyml-retired). How each behaves when included off-platform matters:
 
 | Preset | Included off-platform |
 |---|---|
 | `storage-pantheon.yml` | **Connects to `db:3306` as `db`/`db`.** Those are the `%env(safe:…)%` fallbacks, and they are DDEV's credentials, so under DDEV it uses the local database. Anywhere else the connection fails and `Firewall::create()` throws `StorageConnectionException` |
-| `logging-pantheon.yml` | **Stops the firewall from starting.** `/files/private/` cannot be created elsewhere, and Monolog throws from the handler's constructor, which `Firewall::create()` does not catch |
 | `challenge-pantheon.yml` | **Nothing goes wrong.** A `STYXKEY_` cookie name and the `altcha` provider work anywhere |
 
-Include both behind an environment check rather than unconditionally in a config shared with local development, unless that development happens under DDEV.
+Include `storage-pantheon.yml` behind an environment check rather than unconditionally in a config shared with local development, unless that development happens under DDEV.
 
 ### `storage-pantheon.yml`
 
@@ -285,18 +284,35 @@ Every value uses the `safe:` env processor with a fallback, so a missing or malf
 
 Tables are created automatically on first connection, using the `DatabaseStorage` defaults `firewall_storage` and `firewall_offenses` (this preset does not override the names — add `storage_table` / `offenses_table` under `config` if you need different ones). Database storage is the right choice on Pantheon because it is shared across application containers, unlike file storage on the ephemeral local filesystem.
 
-### `logging-pantheon.yml`
+### `logging-pantheon.yml` (retired)
 
-Writes firewall events to `/files/private/firewall.log`, which is inside Pantheon's persistent, non-web-accessible files directory:
+**Retired in 2.39.0 ([#500](https://github.com/kanopi/firewall/issues/500)). It no longer configures anything: remove the include.**
+
+It wrote every firewall event to `/files/private/firewall.log`. On Pantheon `/files` is a network filesystem, and the writes were synchronous, at `INFO`, and heaviest during an attack, so logging slowed and hung the requests the firewall was protecting. Off Pantheon it stopped the firewall from starting.
+
+The file still ships, empty, because deleting it would be worse: an include naming a missing file fails the file that includes it, and that discards the site's own rules with it. Every load of it now reports a warning, in the log at startup, in `firewall-doctor` and in the linter:
+
+```
+This file is retired and no longer configures anything. logging-pantheon.yml wrote to
+Pantheon's slow /files filesystem on the request path and has been retired (#500). ...
+```
+
+To keep a record of what the firewall did, log to the site database through the connection `storage-pantheon.yml` already opens. The handler holds a request's records and writes them in one statement at the end, and disables itself rather than failing the request if the database is down:
 
 ```yaml
 configs:
-  - presets/logging-pantheon.yml
+  - presets/storage-pantheon.yml
+
+logger:
+  - class: "Kanopi\\Firewall\\Logging\\Handler\\DatabaseHandler"
+    args:
+      - table: firewall_log
+        connection: "%config(storage.config.connection)%"
+        level: Monolog\Level::Warning
+        retention_days: 30
 ```
 
-Logs at `INFO` and above. Read it with `terminus drush <site>.<env> -- ...` or over SFTP.
-
-> **Note**: this preset still uses the legacy top-level `logger:` key. That key remains supported, but see [Logging Configuration](../configuration/logging.md) for the current handler options if you are writing your own.
+See [Database logging](../configuration/logging.md#database-logging).
 
 ### `challenge-pantheon.yml`
 

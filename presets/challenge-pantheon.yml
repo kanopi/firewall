@@ -1,11 +1,10 @@
 # Challenge settings for Pantheon-hosted sites.
 #
 # Adds no rules. It makes the challenge rules you already have work on Pantheon,
-# alongside storage-pantheon.yml and logging-pantheon.yml:
+# alongside storage-pantheon.yml:
 #
 #   configs:
 #     - "{presets_dir}/storage-pantheon.yml"
-#     - "{presets_dir}/logging-pantheon.yml"
 #     - "{presets_dir}/challenge-pantheon.yml"
 #
 # Still set `challenge.secret` yourself, from the environment. It is per site, so

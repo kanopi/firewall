@@ -1242,6 +1242,10 @@ class Config
         foreach (ConfigLoader::takeLoadErrors() as $error) {
             self::recordLoadError($error['file'] ?: $file, $error['message']);
         }
+
+        foreach (ConfigLoader::takeLoadWarnings() as $warning) {
+            self::recordLoadWarning($warning['file'], $warning['message']);
+        }
     }
 
     /**
