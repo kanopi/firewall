@@ -1291,6 +1291,132 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * A rule in the challenge or block bucket, for the overlap tests (#489).
+     *
+     * @param array<int, mixed> $config
+     * @param array<string, mixed> $extra
+     *
+     * @return array<string, mixed>
+     */
+    private function bucketRule(string $name, string $response, array $config, array $extra = []): array
+    {
+        return array_replace_recursive([
+            'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+            'response' => $response,
+            'enable' => true,
+            'metadata' => ['name' => $name],
+            'config' => $config,
+        ], $extra);
+    }
+
+    /**
+     * Overlap findings' titles.
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *
+     * @return array<int, string>
+     */
+    private function overlaps(array $plugins): array
+    {
+        return array_values(array_filter(
+            $this->titles($this->lint([
+                'global' => ['mode' => 'block'],
+                'challenge' => ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+                'plugins' => $plugins,
+            ]), Diagnosis::WARNING),
+            static fn(string $title): bool => str_contains($title, 'is served instead of block')
+        ));
+    }
+
+    /**
+     * A challenge that hides block rules names every one of them, once (#489).
+     */
+    public function testAChallengeServedInsteadOfABlockIsReported(): void
+    {
+        $this->assertSame(
+            ['Challenge rule "search" is served instead of block rules "headless", "forged-referer" for requests matching both'],
+            $this->overlaps([
+                $this->bucketRule('search', 'challenge', ['path@starts_with:/search']),
+                $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+                $this->bucketRule('forged-referer', 'block', ['header.referer@contains:example.invalid']),
+                $this->bucketRule('admin', 'block', ['path@starts_with:/admin']),
+            ])
+        );
+        $this->assertSame(
+            ['Challenge rule "search" is served instead of block rule "headless" for requests matching both'],
+            $this->overlaps([
+                $this->bucketRule('search', 'challenge', ['path@starts_with:/search']),
+                $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+            ])
+        );
+    }
+
+    /**
+     * The fix the finding suggests silences it.
+     */
+    public function testTheSuggestedFixIsQuiet(): void
+    {
+        $this->assertSame([], $this->overlaps([
+            $this->bucketRule('search', 'challenge', [['type' => 'AND', 'rules' => [
+                'path@starts_with:/search',
+                '!header.user-agent@contains:Lightpanda',
+                'query_count.f <= 10',
+            ]]]),
+            $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+            $this->bucketRule('facets', 'block', ['query_count.f > 10']),
+        ]));
+    }
+
+    /**
+     * Only enforcing rule lists on both sides, and only the block bucket.
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>}>
+     */
+    public static function overlapExemptProvider(): array
+    {
+        $search = ['path@starts_with:/search'];
+        $headless = ['header.user-agent@contains:Lightpanda'];
+
+        return [
+            'a disabled challenge' => [['config' => $search, 'enable' => false], ['config' => $headless]],
+            'a disabled block' => [['config' => $search], ['config' => $headless, 'enable' => false]],
+            'a challenge in log mode' => [['config' => $search, 'metadata' => ['mode' => 'log']], ['config' => $headless]],
+            'a block in log mode' => [['config' => $search], ['config' => $headless, 'metadata' => ['mode' => 'LOG ']]],
+            'a redirect rather than a block' => [['config' => $search], ['config' => $headless, 'response' => 'redirect']],
+            'a block whose config is not a rule list' => [
+                ['config' => $search],
+                ['config' => ['203.0.113.9'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],
+            ],
+            'a block with no rules' => [['config' => $search], ['config' => []]],
+            'a block whose rules are a map' => [['config' => $search], ['config' => ['a' => 'path:/x']]],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     * @param array<string, mixed> $block
+     */
+    #[DataProvider('overlapExemptProvider')]
+    public function testOverlapIgnoresRulesThatCannotCollide(array $challenge, array $block): void
+    {
+        $this->assertSame([], $this->overlaps([
+            array_replace($this->bucketRule('search', 'challenge', []), $challenge),
+            array_replace($this->bucketRule('headless', 'block', []), $block),
+        ]));
+    }
+
+    /**
+     * A block rule with no `response` is a block rule.
+     */
+    public function testABlockRuleIsTheDefaultResponse(): void
+    {
+        $block = $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']);
+        unset($block['response']);
+
+        $this->assertCount(1, $this->overlaps([$this->bucketRule('search', 'challenge', ['path@starts_with:/search']), $block]));
+    }
+
+    /**
      * Rule lists, and whether a negation among alternatives is reported (#488).
      *
      * @return array<string, array{0: array<int, mixed>, 1: array<int, string>}>

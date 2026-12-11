@@ -152,6 +152,10 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
+        foreach ($this->checkChallengeOverBlock($plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
         foreach ($this->checkRateKeyCoverage($plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
@@ -732,6 +736,129 @@ class ConfigLinter
         }
 
         return $findings;
+    }
+
+    /**
+     * Challenge rules that are served instead of a block rule (#489).
+     *
+     * Buckets run in a fixed order, and challenge comes before block. A request
+     * matching both is challenged, not blocked: an interstitial and a 200 where the
+     * operator wrote a rule expecting a 403, and on hosts that bill per visit, a
+     * billed one, until it solves. Weights only sort within a bucket, so nothing
+     * in the block rule can win this.
+     *
+     * Reported when the two can provably match one request (see `RuleOverlap`):
+     * typically a challenge scoped by path and a block scoped by user agent, which
+     * share no variable to tell them apart. Once the challenge rule carries the
+     * block's condition negated, or a bound the block's contradicts (`<= 10`
+     * beside `> 10`), they cannot both match and this stays quiet. Anything the
+     * comparison cannot reason about -- two regexes, `#all` -- counts as no
+     * overlap, so the error is a missed overlap rather than an invented one.
+     *
+     * Both sides must be rule lists the linter can read, enabled, and enforcing:
+     * a `mode: log` rule serves nothing. One finding per challenge rule, naming
+     * every block rule it hides.
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkChallengeOverBlock(array $plugins): array
+    {
+        $challenges = [];
+        $blocks = [];
+
+        foreach ($plugins as $plugin) {
+            $rules = $this->enforcedRuleList($plugin);
+            if ($rules === null) {
+                continue;
+            }
+
+            $response = $plugin['response'] ?? 'block';
+            if ($response === 'challenge') {
+                $challenges[] = [$plugin, $rules];
+            } elseif ($response === 'block') {
+                $blocks[] = [$plugin, $rules];
+            }
+        }
+
+        $findings = [];
+
+        foreach ($challenges as [$challenge, $challengeRules]) {
+            $hidden = [];
+
+            foreach ($blocks as [$block, $blockRules]) {
+                if (RuleOverlap::canBothMatch($this->classOf($challenge), $challengeRules, $this->classOf($block), $blockRules)) {
+                    $hidden[] = '"' . $this->nameOf($block) . '"';
+                }
+            }
+
+            if ($hidden === []) {
+                continue;
+            }
+
+            $findings[] = Diagnosis::warning(
+                sprintf(
+                    'Challenge rule "%s" is served instead of block rule%s %s for requests matching both',
+                    $this->nameOf($challenge),
+                    count($hidden) === 1 ? '' : 's',
+                    implode(', ', $hidden)
+                ),
+                'Challenge rules run before block rules, whatever their weights, so those requests get the '
+                . 'challenge page rather than a 403, and nothing is written to the block list. To let the block win, add its '
+                . 'condition, negated, to the challenge rule in a `type: AND` group, or bound the challenge '
+                . 'so the two cannot both match.',
+                'reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request'
+            );
+        }
+
+        return $findings;
+    }
+
+    /**
+     * A plugin's rule list, as it runs, if it enforces and is a rule list at all.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array<int, mixed>|null
+     *   The rules, with what `RuleDiagnostics` repairs repaired; NULL to leave the
+     *   plugin out.
+     */
+    private function enforcedRuleList(array $plugin): ?array
+    {
+        if (!($plugin['enable'] ?? true)) {
+            return null;
+        }
+
+        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+        $mode = $metadata['mode'] ?? null;
+        if (is_string($mode) && strtolower(trim($mode)) === 'log') {
+            return null;
+        }
+
+        $rules = $plugin['config'] ?? null;
+        if (!is_array($rules) || $rules === [] || !array_is_list($rules)) {
+            return null;
+        }
+
+        $known = $this->knownVariablesOf($this->classOf($plugin));
+        if ($known === []) {
+            return null;
+        }
+
+        return array_values(RuleDiagnostics::inspect($rules, $known)['rules']);
+    }
+
+    /**
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     */
+    private function classOf(array $plugin): string
+    {
+        return is_string($plugin['plugin'] ?? null) ? ltrim($plugin['plugin'], '\\') : '';
     }
 
     /**

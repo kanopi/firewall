@@ -52,7 +52,7 @@ flowchart TD
 | 10 | **Block bucket** | A match refuses the request, and records it unless `metadata.record: false`. |
 | 11 | **Allowed** | Nothing objected. |
 
-## The three things people get wrong
+## The things people get wrong
 
 ### Weights sort within a bucket, not across them
 
@@ -90,6 +90,51 @@ an allow rule is for — but it means an allow rule is not a safe place for a br
 Solving a challenge attests "I am human". It does not attest "I am allowed everywhere", so
 block rules still run afterwards. A token is also only worth the provider it was earned
 against — a `math` token does not satisfy a `turnstile` rule.
+
+### A challenge rule beats a block rule on the same request
+
+The challenge bucket runs at step 8 and the block bucket at step 10, so a request that matches
+a challenge rule **and** a block rule is challenged. It gets the interstitial, usually a 200
+and on hosts that bill per visit a billed one, rather than the 403 the block rule was written
+for. Nothing is written to the block list, so the client is not banned either. No weight
+changes this.
+
+```yaml
+# Challenge heavy faceted search...
+- plugin: "Kanopi\\Firewall\\Plugins\\Url"
+  response: challenge
+  config:
+    - "path@starts_with:/search"
+
+# ...and block a headless browser. On /search, Lightpanda gets the challenge.
+- plugin: "Kanopi\\Firewall\\Plugins\\Url"
+  response: block
+  config:
+    - "header.user-agent@contains:Lightpanda"
+```
+
+To let the block win, take its requests out of the challenge: add the block's condition,
+negated, to the challenge rule, **in a `type: AND` group**. On a plain list, the negation is
+an alternative and widens the challenge to the whole site instead (see
+[Grouped Format](../configuration/conditional-logic.md#3-grouped-format)).
+
+```yaml
+  response: challenge
+  config:
+    - type: AND
+      rules:
+        - "path@starts_with:/search"
+        - "!header.user-agent@contains:Lightpanda"
+```
+
+For a numeric signal, bound the challenge instead: `query_count.f <= 10` on the challenge
+beside `query_count.f > 10` on the block.
+
+`bin/firewall-lint` warns about each challenge rule that can match a request a block rule
+also matches, and names the block rules. It only claims an overlap it can show. It stays
+quiet about anything it cannot reason about (two regexes, `#all`, rules loaded from a
+`source`), and about two tests on one variable that only a contrived value passes, such as
+`path@starts_with:/search` beside `path@contains:/.env`.
 
 ## Refusing and recording are separate
 
