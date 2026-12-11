@@ -16,6 +16,10 @@ use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Page\BlockPage;
 use Kanopi\Firewall\Plugins\IpAddress;
 use Kanopi\Firewall\Plugins\PluginInterface;
+use Kanopi\Firewall\Source\Fetcher\LocalFetcher;
+use Kanopi\Firewall\Source\SourceCache;
+use Kanopi\Firewall\Source\SourceLoader;
+use Kanopi\Firewall\Source\SourceManager;
 use Kanopi\Firewall\Utility\Config;
 use Kanopi\Firewall\Utility\Connections;
 use Kanopi\Firewall\Tarpit\TarpitGate;
@@ -858,9 +862,67 @@ class ConfigLinter
             return null;
         }
 
-        $addresses = $plugin['config'] ?? null;
+        $addresses = $plugin['config'] ?? [];
+        if (!is_array($addresses) || !array_is_list($addresses)) {
+            return null;
+        }
 
-        return is_array($addresses) && array_is_list($addresses) && $addresses !== [] ? ['addresses', $addresses] : null;
+        $addresses = array_merge($this->sourceEntries($plugin), $addresses);
+
+        return $addresses === [] ? null : ['addresses', $addresses];
+    }
+
+    /**
+     * The entries a rule's `metadata.sources` contribute, without fetching anything (#502).
+     *
+     * A local list is read and decoded the way the runtime decodes it: `LocalFetcher`
+     * for the bytes, `SourceLoader::pipeline()` for the format, selection, template and
+     * validation. A remote one is read from the source cache if it is there. Nothing is
+     * fetched and nothing is written: a linter that warmed the cache, or reached the
+     * network, would be doing the firewall's job at the wrong time.
+     *
+     * A source that cannot be read this way -- remote and never fetched, missing,
+     * malformed -- contributes nothing. That makes the comparison miss overlaps rather
+     * than invent them, as everywhere else in it. Entries come first, as
+     * `mergeSourceEntries()` puts them.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array<int, mixed>
+     *   Entries, in declaration order.
+     */
+    private function sourceEntries(array $plugin): array
+    {
+        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+        $declared = $metadata['sources'] ?? null;
+        if (!is_array($declared) || $declared === []) {
+            return [];
+        }
+
+        try {
+            $definitions = (new SourceManager())->definitions($declared);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $entries = [];
+        $sourceLoader = new SourceLoader();
+        $sourceCache = new SourceCache();
+
+        foreach ($definitions as $definition) {
+            try {
+                $loaded = $definition->isRemote()
+                    ? $sourceCache->entries($definition)
+                    : $sourceLoader->pipeline($definition, (string) (new LocalFetcher())->fetch($definition)->body);
+            } catch (\Throwable) {
+                continue;
+            }
+
+            array_push($entries, ...array_values($loaded ?? []));
+        }
+
+        return $entries;
     }
 
     /**
@@ -922,13 +984,18 @@ class ConfigLinter
             return null;
         }
 
-        $rules = $plugin['config'] ?? null;
-        if (!is_array($rules) || $rules === [] || !array_is_list($rules)) {
+        $rules = $plugin['config'] ?? [];
+        if (!is_array($rules) || !array_is_list($rules)) {
             return null;
         }
 
         $known = $this->knownVariablesOf($this->classOf($plugin));
         if ($known === []) {
+            return null;
+        }
+
+        $rules = array_merge($this->sourceEntries($plugin), $rules);
+        if ($rules === []) {
             return null;
         }
 
