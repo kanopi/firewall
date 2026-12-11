@@ -45,6 +45,7 @@ $ grep Preset-Version vendor/kanopi/firewall/presets/drupal.yml
 | `search-bots.yml` | Allows search engine crawlers past your block rules — scoped to public content, not the admin surface. |
 | `ai-crawlers.yml` | Blocks AI training and dataset crawlers. Reads `lists/ai-crawlers.txt`. |
 | `ai-crawlers-challenge.yml` | The same list, served an interstitial instead. Needs a `challenge:` section. |
+| `headless-browsers.yml` | Refuses headless browsers that announce themselves: Lightpanda, HeadlessChrome, PhantomJS. Refuses without banning. |
 | `ai-answer-engines.yml` | Blocks AI answer engines. Has a referral-traffic cost — measure first. |
 | `lists/*.txt` | Curated data the presets above read through `metadata.sources`. |
 | `storage-pantheon.yml` | Storage wiring for Pantheon-hosted sites. |

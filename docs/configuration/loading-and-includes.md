@@ -294,6 +294,6 @@ retired: "Replaced by new-preset.yml. Remove the include."
 
 The library retires a shipped preset this way rather than deleting it, because an include
 naming a file that does not exist fails the file that includes it. The warning appears in
-the log at startup, in `firewall-doctor` and in `firewall-lint`, and, like any load
+the log at startup, in `firewall-doctor` and in `firewall-check --lint`, and, like any load
 warning, keeps the configuration out of the [compiled cache](#the-compiled-configuration-cache)
 until the include is removed.

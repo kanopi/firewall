@@ -130,7 +130,7 @@ an alternative and widens the challenge to the whole site instead (see
 For a numeric signal, bound the challenge instead: `query_count.f <= 10` on the challenge
 beside `query_count.f > 10` on the block.
 
-`bin/firewall-lint` warns about each challenge rule that can match a request a block rule
+`bin/firewall-check --lint` warns about each challenge rule that can match a request a block rule
 also matches, and names the block rules. It only claims an overlap it can show. It stays
 quiet about anything it cannot reason about (two regexes, `#all`, rules loaded from a
 `source`), and about two tests on one variable that only a contrived value passes, such as
