@@ -8,6 +8,7 @@ use Kanopi\Firewall\Exception\ConfigurationException;
 use Kanopi\Firewall\Firewall;
 use Kanopi\Firewall\Tests\Unit\AbstractTestCase;
 use Kanopi\Firewall\Utility\Config;
+use Kanopi\Firewall\Utility\ConfigLoader;
 
 /**
  * A missing include costs only that include.
@@ -79,6 +80,21 @@ YAML);
         $this->assertSame($missing, $errors[0]['file'], 'The error names the missing file, not the one including it');
         $this->assertStringContainsString('Config not found: ' . $missing, $errors[0]['message']);
         $this->assertStringContainsString('Included from ' . realpath($site), $errors[0]['message']);
+    }
+
+    /**
+     * A direct `ConfigLoader::load()` buffers its errors, and nobody drains them. Clearing
+     * must drop them too, or the next `Config::load()` reports another file's problem.
+     */
+    public function testClearingDropsErrorsADirectLoaderCallLeftBehind(): void
+    {
+        $site = $this->site($this->dir . '/gone.yml', false);
+        ConfigLoader::load($site);
+
+        Config::clearLoadErrors();
+        Config::load([$site]);
+
+        $this->assertCount(1, Config::getLoadErrors());
     }
 
     /**
