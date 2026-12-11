@@ -246,6 +246,22 @@ several of these do honour.
 deindexes the site. Likewise `Applebot-Extended` versus `Applebot`, which powers Siri and
 Spotlight. Neither preset touches the search crawlers, and there are tests asserting that.
 
+## `headless-browsers.yml`
+
+Refuses headless browsers that name themselves in the user agent: **Lightpanda**, **HeadlessChrome** and **PhantomJS**. Two production Drupal sites wrote this rule by hand after their logs showed Lightpanda in force, one of them about 124,000 requests in a day from about 122,000 addresses, 98% of which sent one request. A per-address rate limit can't touch traffic like that; matching the user agent stops it cheaply.
+
+```yaml
+configs:
+  - "{presets_dir}/headless-browsers.yml"
+```
+
+- **Refused, not banned.** The rule sets `metadata.record: false`. Checking the user agent costs nothing on every request, so a ban adds no protection, and against one request per address it would only write a storage row per address that never returns.
+- **Only browsers that announce themselves.** Puppeteer and Playwright in headful mode, Chrome's new headless mode (Chrome 112+, which sends an ordinary Chrome user agent) and anything that changes its user agent aren't caught.
+- **HTTP libraries are deliberately left out.** `curl`, `python-requests` and `Go-http-client` often belong to legitimate integrations (monitoring, payment callbacks, feeds), so blocking them is a per-site decision.
+- **With a challenge rule on the same paths, the challenge wins.** Challenge rules run before block rules, and Lightpanda runs JavaScript, so it can solve a challenge. Add the negated condition to the challenge rule in a `type: AND` group; `firewall-check --lint` reports the overlap. See [A challenge rule beats a block rule on the same request](../reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request).
+
+`malicious-requests.yml` scores `/headless|phantom|selenium|puppeteer/i` at 10, below its lowest blocking threshold of 40, and doesn't know Lightpanda. The two can be used together.
+
 ## `malicious-urls.yml`
 
 Blocks common malicious PHP files, attack patterns, and suspicious URLs including:

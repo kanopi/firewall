@@ -125,7 +125,7 @@ config:
       - "!header.user-agent@contains:Lightpanda"
 ```
 
-`bin/firewall-lint` warns when a list or OR group holds both a plain condition and a negated
+`bin/firewall-check --lint` warns when a list or OR group holds both a plain condition and a negated
 one. A negation is a leading `!`, `negate: true`, `not_equals`, or `#none` / `matches: none`.
 It does not warn about:
 

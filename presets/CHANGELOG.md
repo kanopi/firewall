@@ -51,6 +51,7 @@ before this point is in the git log, and pretending otherwise would be inventing
 | `ai-crawlers.yml` | Blocks AI training and dataset crawlers |
 | `drupal-admin.yml` | Blocks Drupal `/admin` and authentication routes |
 | `drupal.yml` | Drupal hardening: version disclosure, installer routes, build artefacts |
+| `headless-browsers.yml` | Refuses headless browsers that name themselves in the user agent (Lightpanda, HeadlessChrome, PhantomJS), without banning the address (added 2.39.0) |
 | `honeypot.yml` | Paths no legitimate client fetches; anything that does earns a durable block from its next request (added 2.26.0) |
 | `malicious-requests.yml` | Vulnerability scoring for SQLi, XSS, RCE, traversal, scanners |
 | `malicious-urls.yml` | URL-pattern blocks for known-bad paths |

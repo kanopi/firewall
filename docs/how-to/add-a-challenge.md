@@ -112,7 +112,7 @@ nothing, but every solve costs the client real CPU, and a solution works once.
 
 Not `math`, even though it is the default when `challenge.provider` is not set. The question
 is in the page, so a script that reads the page and adds two numbers passes; it stops only
-clients that do not parse HTML. `bin/firewall-lint` warns about every rule it answers.
+clients that do not parse HTML. `bin/firewall-check --lint` warns about every rule it answers.
 
 A rule can override the default with `metadata.challenge_provider` — see
 [Per-plugin providers](../plugins/challenges.md#per-plugin-providers). A pass token is only
