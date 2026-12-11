@@ -57,6 +57,15 @@ final class ConfigLoader
      */
     private static array $loadErrors = [];
 
+    /**
+     * Files that loaded, but should not be loaded any more.
+     *
+     * Drained by `Config::loadFile()` alongside the errors, into its warnings.
+     *
+     * @var array<int, array{file: string, message: string}>
+     */
+    private static array $loadWarnings = [];
+
     /** @var array<string,true> Absolute file paths currently being included (circular guard). */
     private static array $includeStack = [];
 
@@ -193,6 +202,61 @@ final class ConfigLoader
         self::$loadErrors = [];
 
         return $errors;
+    }
+
+    /**
+     * Take, and clear, the warnings recorded since the last call.
+     *
+     * @return array<int, array{file: string, message: string}>
+     *   The warnings.
+     */
+    public static function takeLoadWarnings(): array
+    {
+        $warnings = self::$loadWarnings;
+        self::$loadWarnings = [];
+
+        return $warnings;
+    }
+
+    /**
+     * A retired file still loads, as nothing, and says so (#500).
+     *
+     * A shipped preset cannot simply be deleted. An include naming a missing file fails the
+     * *including* file, and that discards the whole of it: the site's own rules, its storage,
+     * and its `require_config`, which would otherwise have refused to start. One
+     * `composer update` would leave the firewall on its defaults. So a retired preset ships
+     * as `retired: "<why, and what to do>"`, and every load of it is a warning, in the log
+     * at startup, in `firewall-doctor` and in the linter.
+     *
+     * Read per file, before includes merge, so the warning names the retired file rather
+     * than whichever file included it.
+     *
+     * @param array<string, mixed> $data
+     *   The file's own configuration.
+     * @param string $origin
+     *   The file.
+     *
+     * @return array<string, mixed>
+     *   The same, without the `retired` key.
+     */
+    private static function withoutRetirement(array $data, string $origin): array
+    {
+        if (!array_key_exists('retired', $data)) {
+            return $data;
+        }
+
+        $notice = $data['retired'];
+        unset($data['retired']);
+
+        self::$loadWarnings[] = [
+            'file' => $origin,
+            'message' => sprintf(
+                'This file is retired and no longer configures anything. %s',
+                is_string($notice) && trim($notice) !== '' ? trim($notice) : 'Remove the include.'
+            ),
+        ];
+
+        return $data;
     }
 
     /**
@@ -363,6 +427,8 @@ final class ConfigLoader
      */
     private static function postProcess(array $data, string $baseDir, array $relativePathKeys, string $origin, int $depth, array $creatablePathKeys = []): array
     {
+        $data = self::withoutRetirement($data, $origin);
+
         // 1) %env()% substitution
         $data = TokenSubstitute::substitute($data);
 

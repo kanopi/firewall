@@ -62,5 +62,5 @@ Not versioned, and why:
 
 | File | |
 |---|---|
-| `config.yml`, `logging-pantheon.yml`, `storage-pantheon.yml` | Configure infrastructure, not enforcement — changing them cannot change which traffic is affected |
+| `config.yml`, `challenge-pantheon.yml`, `logging-pantheon.yml` (retired), `storage-pantheon.yml` | Configure infrastructure, not enforcement — changing them cannot change which traffic is affected |
 | `example-*.yml` | Documentation. Not meant to be included in a real configuration |

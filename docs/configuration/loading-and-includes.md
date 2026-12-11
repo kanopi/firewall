@@ -282,3 +282,18 @@ plugins:
 ```
 
 In the example above, the log file and GeoIP database paths are **relative to the YAML file** (not the PHP current working directory). This makes configs portable regardless of where your app bootstraps from.
+
+### A retired file
+
+A file whose top level holds `retired:` loads as nothing but the rest of its keys, and
+reports a warning naming it, with the text of `retired` as advice:
+
+```yaml
+retired: "Replaced by new-preset.yml. Remove the include."
+```
+
+The library retires a shipped preset this way rather than deleting it, because an include
+naming a file that does not exist fails the file that includes it. The warning appears in
+the log at startup, in `firewall-doctor` and in `firewall-lint`, and, like any load
+warning, keeps the configuration out of the [compiled cache](#the-compiled-configuration-cache)
+until the include is removed.
