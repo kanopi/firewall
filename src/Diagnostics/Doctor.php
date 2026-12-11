@@ -134,6 +134,10 @@ class Doctor
             $findings[] = $diagnosi;
         }
 
+        foreach ($this->checkPantheonPassCookie($config) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
         return $findings;
     }
 
@@ -544,6 +548,95 @@ class Doctor
     protected function isCommandLine(): bool
     {
         return PHP_SAPI === 'cli';
+    }
+
+    /**
+     * A challenge pass cookie that Pantheon's CDN will strip (#492).
+     *
+     * The Global CDN forwards only cookies named with its own prefixes, `STYXKEY_` the one
+     * meant for applications. A pass cookie with any other name never reaches PHP, so a
+     * visitor who solves the challenge is challenged again on every request, and nothing
+     * on the server says why: the firewall simply never sees a pass. Every new Pantheon
+     * install with the default `fw_challenge_pass` hits it until someone notices.
+     *
+     * A host check rather than a lint, because it is the host that decides: the same
+     * config is right under DDEV and wrong on Pantheon. Only when something challenges,
+     * since otherwise the cookie is never set. A warning rather than an error because the
+     * firewall itself is working, and only a reading of the platform says it will not be.
+     *
+     * @param array<string, mixed> $config
+     *   The loaded configuration.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkPantheonPassCookie(array $config): array
+    {
+        $environment = $this->environmentValue('PANTHEON_ENVIRONMENT');
+        if ($environment === null || $environment === '') {
+            return [];
+        }
+
+        $plugins = is_array($config['plugins'] ?? null) ? $config['plugins'] : [];
+        $challenges = array_filter(
+            $plugins,
+            static fn(mixed $plugin): bool => is_array($plugin)
+                && ($plugin['response'] ?? 'block') === 'challenge'
+                && (bool) ($plugin['enable'] ?? true)
+        );
+
+        if ($challenges === []) {
+            return [];
+        }
+
+        $challenge = is_array($config['challenge'] ?? null) ? $config['challenge'] : [];
+        // `Firewall`'s default, which is what an install that never set it is running.
+        $cookie = $challenge['cookie_name'] ?? 'fw_challenge_pass';
+        $cookie = is_string($cookie) ? $cookie : '';
+
+        if ($cookie === '') {
+            // No cookie at all: passes travel in the header, which the CDN leaves alone.
+            return [];
+        }
+
+        if (str_starts_with($cookie, 'STYXKEY_')) {
+            return [Diagnosis::ok(
+                'Challenge pass cookie reaches PHP on Pantheon',
+                sprintf('`%s` starts with STYXKEY_, which the Global CDN forwards', $cookie)
+            )];
+        }
+
+        return [Diagnosis::warning(
+            sprintf('Pantheon will strip the challenge pass cookie `%s`', $cookie),
+            sprintf(
+                'PANTHEON_ENVIRONMENT is %s, and the Global CDN only forwards cookies whose names start with '
+                . 'STYXKEY_. A visitor who solves a challenge never sends the pass back, and is challenged '
+                . 'again on every request. Set `challenge.cookie_name: STYXKEY_%s`, or include '
+                . 'presets/challenge-pantheon.yml.',
+                $environment,
+                $cookie
+            ),
+            'presets/available.md#challenge-pantheonyml'
+        )];
+    }
+
+    /**
+     * A value from the process environment, or NULL.
+     *
+     * A seam, like `isCommandLine()`, so the platform checks can be exercised off the
+     * platform. Pantheon sets its variables in the environment and in `$_SERVER`; either
+     * counts.
+     */
+    protected function environmentValue(string $name): ?string
+    {
+        $value = getenv($name);
+        if (is_string($value)) {
+            return $value;
+        }
+
+        $server = $_SERVER[$name] ?? null;
+
+        return is_string($server) ? $server : null;
     }
 
     /**

@@ -262,12 +262,13 @@ Blocks common malicious PHP files, attack patterns, and suspicious URLs includin
 
 ## Pantheon Platform Presets
 
-Two presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. Both read Pantheon's `PRESSFLOW_SETTINGS` / filesystem conventions, so neither does anything useful anywhere else — but they fail differently, and the difference matters:
+Three presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. The storage and logging presets read Pantheon's `PRESSFLOW_SETTINGS` / filesystem conventions, so neither does anything useful anywhere else, but they fail differently, and the difference matters:
 
 | Preset | Included off-platform |
 |---|---|
 | `storage-pantheon.yml` | **Connects to `db:3306` as `db`/`db`.** Those are the `%env(safe:…)%` fallbacks, and they are DDEV's credentials, so under DDEV it uses the local database. Anywhere else the connection fails and `Firewall::create()` throws `StorageConnectionException` |
 | `logging-pantheon.yml` | **Stops the firewall from starting.** `/files/private/` cannot be created elsewhere, and Monolog throws from the handler's constructor, which `Firewall::create()` does not catch |
+| `challenge-pantheon.yml` | **Nothing goes wrong.** A `STYXKEY_` cookie name and the `altcha` provider work anywhere |
 
 Include both behind an environment check rather than unconditionally in a config shared with local development, unless that development happens under DDEV.
 
@@ -296,6 +297,32 @@ configs:
 Logs at `INFO` and above. Read it with `terminus drush <site>.<env> -- ...` or over SFTP.
 
 > **Note**: this preset still uses the legacy top-level `logger:` key. That key remains supported, but see [Logging Configuration](../configuration/logging.md) for the current handler options if you are writing your own.
+
+### `challenge-pantheon.yml`
+
+Makes the challenge rules you already have work behind Pantheon's Global CDN. It adds no rules:
+
+```yaml
+configs:
+  - presets/challenge-pantheon.yml
+
+challenge:
+  secret: '%env(FIREWALL_CHALLENGE_SECRET)%'   # still yours to set
+```
+
+It sets two keys:
+
+- **`cookie_name: STYXKEY_fw_challenge_pass`.** The CDN strips every cookie whose name does not
+  start with `STYXKEY_` (or one of a few session prefixes) before the request reaches PHP. With
+  the default `fw_challenge_pass`, the pass a visitor earns never comes back, and they are
+  challenged again on every request. `firewall-doctor` reports an unprefixed pass cookie when
+  `PANTHEON_ENVIRONMENT` is set and a rule challenges.
+- **`provider: altcha`.** The visitor does nothing, the browser pays a proof of work, and a
+  solution works once. Not `math`, the default, whose question is in the page.
+
+Only requests that miss the CDN cache reach PHP, so only they can be challenged. Put challenge
+rules on what misses the cache anyway: search, query strings, POSTs, logged-in paths. The
+interstitial itself is sent uncacheable.
 
 ## Composed Preset
 
