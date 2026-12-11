@@ -152,7 +152,7 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
-        foreach ($this->checkChallengeOverBlock($plugins) as $diagnosi) {
+        foreach ($this->checkServedInsteadOfBlock($plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
 
@@ -739,25 +739,31 @@ class ConfigLinter
     }
 
     /**
-     * Challenge rules that are served instead of a block rule (#489).
+     * Challenge and redirect rules that are served instead of a block rule (#489, #501).
      *
-     * Buckets run in a fixed order, and challenge comes before block. A request
-     * matching both is challenged, not blocked: an interstitial and a 200 where the
-     * operator wrote a rule expecting a 403, and on hosts that bill per visit, a
-     * billed one, until it solves. Weights only sort within a bucket, so nothing
-     * in the block rule can win this.
+     * Buckets run in a fixed order: challenge, then redirect, then block. A request
+     * matching a challenge or redirect rule **and** a block rule never reaches the
+     * block. A challenge serves an interstitial, usually a 200 and on hosts that bill
+     * per visit a billed one; a redirect sends a 30x, and records nothing unless it
+     * says `record: true`. Where the operator wrote a rule expecting a 403 and a ban,
+     * there is neither. Weights only sort within a bucket, so nothing in the block
+     * rule can win this.
      *
      * Reported when the two can provably match one request (see `RuleOverlap`):
-     * typically a challenge scoped by path and a block scoped by user agent, which
-     * share no variable to tell them apart. Once the challenge rule carries the
-     * block's condition negated, or a bound the block's contradicts (`<= 10`
-     * beside `> 10`), they cannot both match and this stays quiet. Anything the
-     * comparison cannot reason about -- two regexes, `#all` -- counts as no
-     * overlap, so the error is a missed overlap rather than an invented one.
+     * typically one scoped by path and the block scoped by user agent, which share no
+     * variable to tell them apart. Once the earlier rule carries the block's
+     * condition negated, or a bound the block's contradicts (`<= 10` beside `> 10`),
+     * they cannot both match and this stays quiet. Anything the comparison cannot
+     * reason about -- two regexes, `#all` -- counts as no overlap, so the error is a
+     * missed overlap rather than an invented one.
      *
-     * Both sides must be rule lists the linter can read, enabled, and enforcing:
-     * a `mode: log` rule serves nothing. One finding per challenge rule, naming
-     * every block rule it hides.
+     * A challenge in front of a redirect is not reported. A solved challenge skips
+     * the challenge bucket, so the visitor still reaches the redirect: "prove you
+     * are a person, then go there" is a common intent, not a rule that never runs.
+     *
+     * Every rule must be a rule list the linter can read, enabled, and enforcing: a
+     * `mode: log` rule serves nothing. One finding per earlier rule, naming every
+     * block rule it hides.
      *
      * @param array<int, array<string, mixed>> $plugins
      *   The declared rules.
@@ -765,9 +771,9 @@ class ConfigLinter
      * @return array<int, Diagnosis>
      *   Findings.
      */
-    private function checkChallengeOverBlock(array $plugins): array
+    private function checkServedInsteadOfBlock(array $plugins): array
     {
-        $challenges = [];
+        $earlier = ['challenge' => [], 'redirect' => []];
         $blocks = [];
 
         foreach ($plugins as $plugin) {
@@ -777,41 +783,51 @@ class ConfigLinter
             }
 
             $response = $plugin['response'] ?? 'block';
-            if ($response === 'challenge') {
-                $challenges[] = [$plugin, $rules];
-            } elseif ($response === 'block') {
+            if ($response === 'block') {
                 $blocks[] = [$plugin, $rules];
+            } elseif (is_string($response) && isset($earlier[$response])) {
+                $earlier[$response][] = [$plugin, $rules];
             }
         }
 
         $findings = [];
 
-        foreach ($challenges as [$challenge, $challengeRules]) {
-            $hidden = [];
+        foreach ($earlier as $response => $rules) {
+            foreach ($rules as [$rule, $ruleList]) {
+                $hidden = [];
 
-            foreach ($blocks as [$block, $blockRules]) {
-                if (RuleOverlap::canBothMatch($this->classOf($challenge), $challengeRules, $this->classOf($block), $blockRules)) {
-                    $hidden[] = '"' . $this->nameOf($block) . '"';
+                foreach ($blocks as [$block, $blockRules]) {
+                    if (RuleOverlap::canBothMatch($this->classOf($rule), $ruleList, $this->classOf($block), $blockRules)) {
+                        $hidden[] = '"' . $this->nameOf($block) . '"';
+                    }
                 }
-            }
 
-            if ($hidden === []) {
-                continue;
-            }
+                if ($hidden === []) {
+                    continue;
+                }
 
-            $findings[] = Diagnosis::warning(
-                sprintf(
-                    'Challenge rule "%s" is served instead of block rule%s %s for requests matching both',
-                    $this->nameOf($challenge),
-                    count($hidden) === 1 ? '' : 's',
-                    implode(', ', $hidden)
-                ),
-                'Challenge rules run before block rules, whatever their weights, so those requests get the '
-                . 'challenge page rather than a 403, and nothing is written to the block list. To let the block win, add its '
-                . 'condition, negated, to the challenge rule in a `type: AND` group, or bound the challenge '
-                . 'so the two cannot both match.',
-                'reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request'
-            );
+                $findings[] = Diagnosis::warning(
+                    sprintf(
+                        '%s rule "%s" is served instead of block rule%s %s for requests matching both',
+                        ucfirst($response),
+                        $this->nameOf($rule),
+                        count($hidden) === 1 ? '' : 's',
+                        implode(', ', $hidden)
+                    ),
+                    $response === 'challenge'
+                        ? 'Challenge rules run before block rules, whatever their weights, so those requests get the '
+                        . 'challenge page rather than a 403, and nothing is written to the block list. To let the block win, add its '
+                        . 'condition, negated, to the challenge rule in a `type: AND` group, or bound the challenge '
+                        . 'so the two cannot both match.'
+                        : 'Redirect rules run before block rules, whatever their weights, so those requests are sent to '
+                        . '`metadata.redirect_to` rather than refused, and nothing is written to the block list unless the redirect '
+                        . 'sets `metadata.record: true`. To let the block win, add its condition, negated, to the redirect rule '
+                        . 'in a `type: AND` group, or bound the redirect so the two cannot both match.',
+                    $response === 'challenge'
+                        ? 'reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request'
+                        : 'reference/evaluation-order.md#a-redirect-rule-beats-a-block-rule-on-the-same-request'
+                );
+            }
         }
 
         return $findings;
