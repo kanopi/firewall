@@ -26,12 +26,14 @@ use Kanopi\Firewall\Exception\FirewallRedirectException;
 use Kanopi\Firewall\Exception\StorageException;
 use Kanopi\Firewall\Logging\LoggingFactory;
 use Kanopi\Firewall\Logging\LoggingTrait;
+use Kanopi\Firewall\Logging\Outcome;
 use Kanopi\Firewall\Page\BlockPage;
 use Kanopi\Firewall\Plugins\AbstractPluginBase;
 use Kanopi\Firewall\Plugins\PluginInterface;
 use Kanopi\Firewall\Plugins\PluginManager;
 use Kanopi\Firewall\Plugins\ScheduledRuleInterface;
 use Kanopi\Firewall\Storage\StorageFactory;
+use Kanopi\Firewall\Storage\AtomicAddInterface;
 use Kanopi\Firewall\Storage\ConcurrencyGaugeInterface;
 use Kanopi\Firewall\Storage\StorageInterface;
 use Kanopi\Firewall\Tarpit\TarpitGate;
@@ -1309,6 +1311,7 @@ final class Firewall
         // firewall can do and the easiest to forget, exactly like the panic
         // switch it is usually reached through (#207).
         $this->getLogger()->warning('Request refused: site is in lockdown', $this->getContext($request, [
+            Outcome::KEY => ($this->firewallMode === FirewallMode::Log ? Outcome::WouldLockdown : Outcome::Lockdown)->value,
             'status_code' => $status,
             'retry_after' => $retryAfter,
             'recorded' => false,
@@ -1407,6 +1410,7 @@ final class Firewall
         // application, and a rule marking most of a site's traffic is a
         // reasonable configuration rather than something to shout about.
         $this->getLogger()->info('Request marked', $this->getContext($request, [
+            Outcome::KEY => Outcome::Marked->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'mark' => $name,
@@ -1446,6 +1450,7 @@ final class Firewall
 
         if ($this->firewallMode === FirewallMode::Log) {
             $this->getLogger()->warning('Request would be held (log mode)', $this->getContext($request, [
+                Outcome::KEY => Outcome::WouldHold->value,
                 'mode' => 'log',
                 'plugin_name' => $plugin->getName(),
                 'plugin_type' => $plugin::class,
@@ -1464,6 +1469,7 @@ final class Firewall
         // worth reading -- the cap being full, and a rule asking for longer
         // than it may have.
         $this->getLogger()->info('Request held', $this->getContext($request, [
+            Outcome::KEY => Outcome::Held->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'seconds' => $result['seconds'],
@@ -1573,6 +1579,7 @@ final class Firewall
 
         if ($this->firewallMode === FirewallMode::Log) {
             $this->getLogger()->warning('Request would be redirected (log mode)', $this->getContext($request, [
+                Outcome::KEY => Outcome::WouldRedirect->value,
                 'mode' => 'log',
                 'plugin_name' => $plugin->getName(),
                 'plugin_type' => $plugin::class,
@@ -1590,6 +1597,7 @@ final class Firewall
         }
 
         $this->getLogger()->notice('Sending redirect response', $this->getContext($request, [
+            Outcome::KEY => Outcome::Redirected->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'location' => $location,
@@ -1657,6 +1665,7 @@ final class Firewall
         // rule fired -- and the next request from that client being refused
         // makes no sense without it.
         $this->getLogger()->warning('Client recorded without being refused', $this->getContext($request, [
+            Outcome::KEY => Outcome::Recorded->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'key' => $key,
@@ -2008,6 +2017,7 @@ final class Firewall
                 ]));
             } elseif ($this->firewallMode === FirewallMode::Log) {
                 $this->getLogger()->warning('Request would be challenged (log mode)', $this->getContext($request, [
+                    Outcome::KEY => Outcome::WouldChallenge->value,
                     'mode' => 'log',
                     'plugin_name' => $plugin->getName(),
                     'plugin_type' => $plugin::class,
@@ -2030,6 +2040,7 @@ final class Firewall
         if (($plugin = $this->blockingPluginManager->evaluate($request)) !== false) {
             if ($this->firewallMode === FirewallMode::Log) {
                 $this->getLogger()->warning('Request would be blocked (log mode)', $this->getContext($request, [
+                    Outcome::KEY => Outcome::WouldBlock->value,
                     'mode' => 'log',
                     'plugin_name' => $plugin->getName(),
                     'plugin_type' => $plugin::class,
@@ -2521,12 +2532,18 @@ final class Firewall
      * everything else is waved through, so custom providers and the math
      * provider are unaffected.
      *
-     * Note this is a read-then-write against the storage backend, which
-     * exposes no atomic add. Two submissions of the same solution racing
-     * within the same instant can therefore both succeed. That narrows the
-     * window from the full challenge lifetime to microseconds, which is
-     * what matters here — the attack this closes is redistributing one
-     * solve to many clients over seconds or minutes, not winning a race.
+     * Spending is one atomic step on any storage implementing
+     * `AtomicAddInterface`, which every built-in backend does: of two
+     * submissions of one solution arriving together, exactly one passes. It
+     * used to be a read and then a write, so both read "not spent" and both
+     * passed, and one solve could be turned into several passes by posting it
+     * in parallel (#486).
+     *
+     * A storage without it, or one that cannot be asked right now, gets the
+     * read-then-write it always had. That still closes the window that
+     * matters most -- redistributing one solve to many clients over seconds
+     * or minutes -- and an outage does not refuse every solver, which treating
+     * "could not tell" as "spent" would.
      *
      * @param Request $request
      *   The POST carrying the solution.
@@ -2558,18 +2575,28 @@ final class Firewall
         // apart from a cached page (#417).
         $client = hash('sha256', (string) $request->getClientIp());
 
+        // Storage treats the third argument as a lifetime in seconds. Keep
+        // the record only until the solution would expire on its own.
+        $ttl = max(1, $receipt['expires'] - time());
+        $record = ['consumed_at' => time(), 'client' => $client];
+
+        $added = $this->storage instanceof AtomicAddInterface
+            ? $this->storage->add($key, $record, $ttl)
+            : null;
+
+        if ($added === true) {
+            return true;
+        }
+
         $spent = $this->storage->get($key);
 
-        if ($spent !== null) {
+        if ($added === false || $spent !== null) {
             $this->reportSharedSolution($request, $spent, $client);
 
             return false;
         }
 
-        // Storage treats the third argument as a lifetime in seconds. Keep
-        // the record only until the solution would expire on its own.
-        $ttl = max(1, $receipt['expires'] - time());
-        $this->storage->set($key, ['consumed_at' => time(), 'client' => $client], $ttl);
+        $this->storage->set($key, $record, $ttl);
 
         return true;
     }
@@ -2660,7 +2687,13 @@ final class Firewall
             ]));
         }
 
-        $this->getLogger()->notice('Sending challenge response', $this->getContext($request, [
+        // Warning, matching a block (#490). It was `notice`, below the database
+        // handler's default level, so on a site that relies on challenges the
+        // commonest verdict was the one the log table never recorded: blocks,
+        // observe-mode and log-mode matches could be counted per rule, and
+        // enforced challenges could not.
+        $this->getLogger()->warning('Sending challenge response', $this->getContext($request, [
+            Outcome::KEY => Outcome::Challenged->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'provider' => $challengeProvider->getName(),
@@ -3145,6 +3178,7 @@ final class Firewall
 
         if ($this->firewallMode === FirewallMode::Log) {
             $this->getLogger()->warning('Request would be blocked by storage blocklist (log mode)', $this->getContext($request, [
+                Outcome::KEY => Outcome::WouldBlocklist->value,
                 'mode' => 'log',
             ]));
             $this->announce(new RequestBlocked($request, null, $repeatOffenderStatus, false));
@@ -3171,7 +3205,9 @@ final class Firewall
 
         $this->storage->recordOffense($this->storage->getKey($request));
 
-        $this->getLogger()->debug('Repeat Offender', $this->getContext($request));
+        $this->getLogger()->debug('Repeat Offender', $this->getContext($request, [
+            Outcome::KEY => Outcome::Blocklist->value,
+        ]));
     }
 
     /**
@@ -3527,6 +3563,7 @@ final class Firewall
     protected function block(Request $request, PluginInterface $plugin): bool
     {
         $this->getLogger()->warning('Request blocked by plugin', $this->getContext($request, [
+            Outcome::KEY => Outcome::Blocked->value,
             'plugin_name' => $plugin->getName(),
             'plugin_type' => $plugin::class,
             'status_code' => $plugin->getStatusCode($request),

@@ -246,6 +246,22 @@ several of these do honour.
 deindexes the site. Likewise `Applebot-Extended` versus `Applebot`, which powers Siri and
 Spotlight. Neither preset touches the search crawlers, and there are tests asserting that.
 
+## `headless-browsers.yml`
+
+Refuses headless browsers that name themselves in the user agent: **Lightpanda**, **HeadlessChrome** and **PhantomJS**. Two production Drupal sites wrote this rule by hand after their logs showed Lightpanda in force, one of them about 124,000 requests in a day from about 122,000 addresses, 98% of which sent one request. A per-address rate limit can't touch traffic like that; matching the user agent stops it cheaply.
+
+```yaml
+configs:
+  - "{presets_dir}/headless-browsers.yml"
+```
+
+- **Refused, not banned.** The rule sets `metadata.record: false`. Checking the user agent costs nothing on every request, so a ban adds no protection, and against one request per address it would only write a storage row per address that never returns.
+- **Only browsers that announce themselves.** Puppeteer and Playwright in headful mode, Chrome's new headless mode (Chrome 112+, which sends an ordinary Chrome user agent) and anything that changes its user agent aren't caught.
+- **HTTP libraries are deliberately left out.** `curl`, `python-requests` and `Go-http-client` often belong to legitimate integrations (monitoring, payment callbacks, feeds), so blocking them is a per-site decision.
+- **With a challenge rule on the same paths, the challenge wins.** Challenge rules run before block rules, and Lightpanda runs JavaScript, so it can solve a challenge. Add the negated condition to the challenge rule in a `type: AND` group; `firewall-check --lint` reports the overlap. See [A challenge rule beats a block rule on the same request](../reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request).
+
+`malicious-requests.yml` scores `/headless|phantom|selenium|puppeteer/i` at 10, below its lowest blocking threshold of 40, and doesn't know Lightpanda. The two can be used together.
+
 ## `malicious-urls.yml`
 
 Blocks common malicious PHP files, attack patterns, and suspicious URLs including:
@@ -262,14 +278,14 @@ Blocks common malicious PHP files, attack patterns, and suspicious URLs includin
 
 ## Pantheon Platform Presets
 
-Two presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. Both read Pantheon's `PRESSFLOW_SETTINGS` / filesystem conventions, so neither does anything useful anywhere else — but they fail differently, and the difference matters:
+Two presets wire the firewall into [Pantheon](https://pantheon.io)'s environment rather than adding rules. A third, `logging-pantheon.yml`, is [retired](#logging-pantheonyml-retired). How each behaves when included off-platform matters:
 
 | Preset | Included off-platform |
 |---|---|
 | `storage-pantheon.yml` | **Connects to `db:3306` as `db`/`db`.** Those are the `%env(safe:…)%` fallbacks, and they are DDEV's credentials, so under DDEV it uses the local database. Anywhere else the connection fails and `Firewall::create()` throws `StorageConnectionException` |
-| `logging-pantheon.yml` | **Stops the firewall from starting.** `/files/private/` cannot be created elsewhere, and Monolog throws from the handler's constructor, which `Firewall::create()` does not catch |
+| `challenge-pantheon.yml` | **Nothing goes wrong.** A `STYXKEY_` cookie name and the `altcha` provider work anywhere |
 
-Include both behind an environment check rather than unconditionally in a config shared with local development, unless that development happens under DDEV.
+Include `storage-pantheon.yml` behind an environment check rather than unconditionally in a config shared with local development, unless that development happens under DDEV.
 
 ### `storage-pantheon.yml`
 
@@ -284,18 +300,61 @@ Every value uses the `safe:` env processor with a fallback, so a missing or malf
 
 Tables are created automatically on first connection, using the `DatabaseStorage` defaults `firewall_storage` and `firewall_offenses` (this preset does not override the names — add `storage_table` / `offenses_table` under `config` if you need different ones). Database storage is the right choice on Pantheon because it is shared across application containers, unlike file storage on the ephemeral local filesystem.
 
-### `logging-pantheon.yml`
+### `logging-pantheon.yml` (retired)
 
-Writes firewall events to `/files/private/firewall.log`, which is inside Pantheon's persistent, non-web-accessible files directory:
+**Retired in 2.39.0 ([#500](https://github.com/kanopi/firewall/issues/500)). It no longer configures anything: remove the include.**
+
+It wrote every firewall event to `/files/private/firewall.log`. On Pantheon `/files` is a network filesystem, and the writes were synchronous, at `INFO`, and heaviest during an attack, so logging slowed and hung the requests the firewall was protecting. Off Pantheon it stopped the firewall from starting.
+
+The file still ships, empty, because deleting it would be worse: an include naming a missing file is a load error, and a site with `require_config: true` would refuse to start after one `composer update`. Every load of it now reports a warning, in the log at startup, in `firewall-doctor` and in the linter:
+
+```
+This file is retired and no longer configures anything. logging-pantheon.yml wrote to
+Pantheon's slow /files filesystem on the request path and has been retired (#500). ...
+```
+
+To keep a record of what the firewall did, log to the site database through the connection `storage-pantheon.yml` already opens. The handler holds a request's records and writes them in one statement at the end, and disables itself rather than failing the request if the database is down:
 
 ```yaml
 configs:
-  - presets/logging-pantheon.yml
+  - presets/storage-pantheon.yml
+
+logger:
+  - class: "Kanopi\\Firewall\\Logging\\Handler\\DatabaseHandler"
+    args:
+      - table: firewall_log
+        connection: "%config(storage.config.connection)%"
+        level: Monolog\Level::Warning
+        retention_days: 30
 ```
 
-Logs at `INFO` and above. Read it with `terminus drush <site>.<env> -- ...` or over SFTP.
+See [Database logging](../configuration/logging.md#database-logging).
 
-> **Note**: this preset still uses the legacy top-level `logger:` key. That key remains supported, but see [Logging Configuration](../configuration/logging.md) for the current handler options if you are writing your own.
+### `challenge-pantheon.yml`
+
+Makes the challenge rules you already have work behind Pantheon's Global CDN. It adds no rules:
+
+```yaml
+configs:
+  - presets/challenge-pantheon.yml
+
+challenge:
+  secret: '%env(FIREWALL_CHALLENGE_SECRET)%'   # still yours to set
+```
+
+It sets two keys:
+
+- **`cookie_name: STYXKEY_fw_challenge_pass`.** The CDN strips every cookie whose name does not
+  start with `STYXKEY_` (or one of a few session prefixes) before the request reaches PHP. With
+  the default `fw_challenge_pass`, the pass a visitor earns never comes back, and they are
+  challenged again on every request. `firewall-doctor` reports an unprefixed pass cookie when
+  `PANTHEON_ENVIRONMENT` is set and a rule challenges.
+- **`provider: altcha`.** The visitor does nothing, the browser pays a proof of work, and a
+  solution works once. Not `math`, the default, whose question is in the page.
+
+Only requests that miss the CDN cache reach PHP, so only they can be challenged. Put challenge
+rules on what misses the cache anyway: search, query strings, POSTs, logged-in paths. The
+interstitial itself is sent uncacheable.
 
 ## Composed Preset
 

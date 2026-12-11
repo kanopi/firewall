@@ -57,6 +57,15 @@ final class ConfigLoader
      */
     private static array $loadErrors = [];
 
+    /**
+     * Files that loaded, but should not be loaded any more.
+     *
+     * Drained by `Config::loadFile()` alongside the errors, into its warnings.
+     *
+     * @var array<int, array{file: string, message: string}>
+     */
+    private static array $loadWarnings = [];
+
     /** @var array<string,true> Absolute file paths currently being included (circular guard). */
     private static array $includeStack = [];
 
@@ -193,6 +202,61 @@ final class ConfigLoader
         self::$loadErrors = [];
 
         return $errors;
+    }
+
+    /**
+     * Take, and clear, the warnings recorded since the last call.
+     *
+     * @return array<int, array{file: string, message: string}>
+     *   The warnings.
+     */
+    public static function takeLoadWarnings(): array
+    {
+        $warnings = self::$loadWarnings;
+        self::$loadWarnings = [];
+
+        return $warnings;
+    }
+
+    /**
+     * A retired file still loads, as nothing, and says so (#500).
+     *
+     * A shipped preset cannot simply be deleted. An include naming a missing file is a load
+     * error: with `require_config: true` the firewall refuses to start, so one
+     * `composer update` would take a site down for a preset it may not even need any more.
+     * So a retired preset ships
+     * as `retired: "<why, and what to do>"`, and every load of it is a warning, in the log
+     * at startup, in `firewall-doctor` and in the linter.
+     *
+     * Read per file, before includes merge, so the warning names the retired file rather
+     * than whichever file included it.
+     *
+     * @param array<string, mixed> $data
+     *   The file's own configuration.
+     * @param string $origin
+     *   The file.
+     *
+     * @return array<string, mixed>
+     *   The same, without the `retired` key.
+     */
+    private static function withoutRetirement(array $data, string $origin): array
+    {
+        if (!array_key_exists('retired', $data)) {
+            return $data;
+        }
+
+        $notice = $data['retired'];
+        unset($data['retired']);
+
+        self::$loadWarnings[] = [
+            'file' => $origin,
+            'message' => sprintf(
+                'This file is retired and no longer configures anything. %s',
+                is_string($notice) && trim($notice) !== '' ? trim($notice) : 'Remove the include.'
+            ),
+        ];
+
+        return $data;
     }
 
     /**
@@ -363,6 +427,8 @@ final class ConfigLoader
      */
     private static function postProcess(array $data, string $baseDir, array $relativePathKeys, string $origin, int $depth, array $creatablePathKeys = []): array
     {
+        $data = self::withoutRetirement($data, $origin);
+
         // 1) %env()% substitution
         $data = TokenSubstitute::substitute($data);
 
@@ -377,7 +443,7 @@ final class ConfigLoader
                 }
 
                 $norm = TokenSubstitute::normalizeInclude($include, $baseDir);
-                $matches = \glob($norm) ?: [$norm];
+                $matches = self::includeMatches($norm, $origin);
                 \sort($matches, \SORT_STRING);
 
                 foreach ($matches as $match) {
@@ -401,6 +467,55 @@ final class ConfigLoader
         // 4) Log files are only a path for the handlers that take one, so they
         // cannot be expressed as a plain key pattern (#143).
         return self::resolveLoggerPaths($data, $baseDir);
+    }
+
+    /**
+     * The files one `configs:` entry names.
+     *
+     * A missing include costs only that include, as a bad one does. It used to throw, which
+     * failed the *including* file: its own rules, its storage and its `require_config` were
+     * discarded with it, and the firewall started on whatever was left, usually nothing. A
+     * site with `require_config: true` beside the include got no refusal either, because
+     * that setting was in the file being discarded.
+     *
+     * A glob matching nothing is not a mistake (`sites/*.yml` with no sites yet) and is
+     * silent. A literal path that is not there is a load error, so `require_config` still
+     * refuses to start on it.
+     *
+     * @param string $norm
+     *   The entry, tokens substituted and resolved against the including file's directory.
+     * @param string $origin
+     *   The including file.
+     *
+     * @return array<int, string>
+     *   The paths to load.
+     */
+    private static function includeMatches(string $norm, string $origin): array
+    {
+        $matches = \glob($norm);
+
+        if (\is_array($matches) && $matches !== []) {
+            return $matches;
+        }
+
+        // `glob()` does not find a literal name that itself holds `[`, nor a path behind a
+        // stream wrapper, so anything that exists is loaded as written.
+        if (\file_exists($norm)) {
+            return [$norm];
+        }
+
+        if (\strpbrk($norm, '*?[') === false) {
+            self::$loadErrors[] = [
+                'file' => $norm,
+                'message' => sprintf(
+                    'Config not found: %s. Included from %s; the include is skipped and the rest of that file still loads.',
+                    $norm,
+                    $origin
+                ),
+            ];
+        }
+
+        return [];
     }
 
     /**

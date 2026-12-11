@@ -114,6 +114,18 @@ final class MemcachedStorageIntegrationTest extends IntegrationTestCase
     }
 
     /**
+     * Only the first add wins against a real server (#486).
+     */
+    public function testOnlyTheFirstAddWins(): void
+    {
+        $storage = $this->storage();
+
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'first'], 60));
+        $this->assertFalse($storage->add('fw_challenge_solution:abc', ['client' => 'second'], 60));
+        $this->assertSame(['client' => 'first'], $storage->get('fw_challenge_solution:abc'));
+    }
+
+    /**
      * Expiry is the server's job, and it does it.
      */
     public function testTheServerExpiresABlock(): void

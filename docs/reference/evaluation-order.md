@@ -52,7 +52,7 @@ flowchart TD
 | 10 | **Block bucket** | A match refuses the request, and records it unless `metadata.record: false`. |
 | 11 | **Allowed** | Nothing objected. |
 
-## The three things people get wrong
+## The things people get wrong
 
 ### Weights sort within a bucket, not across them
 
@@ -90,6 +90,84 @@ an allow rule is for — but it means an allow rule is not a safe place for a br
 Solving a challenge attests "I am human". It does not attest "I am allowed everywhere", so
 block rules still run afterwards. A token is also only worth the provider it was earned
 against — a `math` token does not satisfy a `turnstile` rule.
+
+### A redirect rule beats a block rule on the same request
+
+The redirect bucket runs at step 9, before the block bucket at step 10, and a redirect ends
+the request. So a request matching a redirect rule **and** a block rule is sent to
+`metadata.redirect_to` with a 30x instead of refused. Nothing is written to the block list
+unless the redirect sets `metadata.record: true`. No weight changes this.
+
+The fix is the same as for a challenge, below: add the block's condition, negated, to the
+redirect rule **in a `type: AND` group**, or bound the redirect so the two cannot both match.
+The linter reports each redirect rule that can match a request a block rule also matches.
+
+A challenge in front of a redirect is not reported. A solved challenge skips the challenge
+bucket, so the visitor still reaches the redirect afterwards; challenging before redirecting
+is usually the point.
+
+Both checks read rule lists and `IpAddress` rules:
+
+- **Two address rules** overlap when their entries share an address: a single address, a
+  CIDR block or an IPv4 `start-end` range, read as the plugin reads them. A subnet blocked
+  inside a challenged range is reported.
+- **An address rule beside a rule list** overlaps when the rule list can match without
+  testing anything derived from the address. The path, the method and ordinary headers
+  are independent of it. A plugin's own variable (an ASN, a country, a verified bot) and the
+  forwarding headers (`X-Forwarded-For` and the like) are not, so those aren't reported.
+- **`RateLimit` and `Crs` aren't compared.** Whether a rate limit fires depends on a count
+  no configuration shows, and CRS matches request bodies against its own rule set.
+- **Rules loaded from `metadata.sources`** are compared alongside inline ones. A local list is
+  read and decoded the way the firewall decodes it. A remote one is compared only if the
+  [source cache](../configuration/sources.md#where-it-is-written) already holds it, after
+  a request has loaded it or `bin/firewall-sources` has synced it: the linter never fetches.
+  If the site sets `KANOPI_FIREWALL_CACHE_DIR`, the process running the linter needs it too,
+  or it looks in the default directory. A source it cannot read contributes nothing.
+
+### A challenge rule beats a block rule on the same request
+
+The challenge bucket runs at step 8 and the block bucket at step 10, so a request that matches
+a challenge rule **and** a block rule is challenged. It gets the interstitial, usually a 200
+and on hosts that bill per visit a billed one, rather than the 403 the block rule was written
+for. Nothing is written to the block list, so the client is not banned either. No weight
+changes this.
+
+```yaml
+# Challenge heavy faceted search...
+- plugin: "Kanopi\\Firewall\\Plugins\\Url"
+  response: challenge
+  config:
+    - "path@starts_with:/search"
+
+# ...and block a headless browser. On /search, Lightpanda gets the challenge.
+- plugin: "Kanopi\\Firewall\\Plugins\\Url"
+  response: block
+  config:
+    - "header.user-agent@contains:Lightpanda"
+```
+
+To let the block win, take its requests out of the challenge: add the block's condition,
+negated, to the challenge rule, **in a `type: AND` group**. On a plain list, the negation is
+an alternative and widens the challenge to the whole site instead (see
+[Grouped Format](../configuration/conditional-logic.md#3-grouped-format)).
+
+```yaml
+  response: challenge
+  config:
+    - type: AND
+      rules:
+        - "path@starts_with:/search"
+        - "!header.user-agent@contains:Lightpanda"
+```
+
+For a numeric signal, bound the challenge instead: `query_count.f <= 10` on the challenge
+beside `query_count.f > 10` on the block.
+
+`bin/firewall-check --lint` warns about each challenge rule that can match a request a block rule
+also matches, and names the block rules. It only claims an overlap it can show. It stays
+quiet about anything it cannot reason about (two regexes, `#all`, a remote source that was
+never fetched), and about two tests on one variable that only a contrived value passes, such as
+`path@starts_with:/search` beside `path@contains:/.env`.
 
 ## Refusing and recording are separate
 

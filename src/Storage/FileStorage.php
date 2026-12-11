@@ -216,6 +216,30 @@ class FileStorage extends InMemoryStorage implements ConcurrencyGaugeInterface
 
     /**
      * {@inheritdoc}
+     *
+     * Under the same exclusive lock as `set()`, so the check and the write
+     * are one step for every process on this host. If the lock cannot be
+     * taken, `withExclusiveLock()` proceeds without it, as every write here
+     * does, and two processes can then both add: the race this closes,
+     * narrowed to the case where the lock file is already contended past its
+     * retry budget.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        return $this->withExclusiveLock($this->filePath, function () use ($key, $value, $expire): bool {
+            $this->loadStorageFile();
+            if (!parent::add($key, $value, $expire)) {
+                return false;
+            }
+
+            $this->persistStorageFile();
+
+            return true;
+        });
+    }
+
+    /**
+     * {@inheritdoc}
      */
     public function get(string $key, mixed $default = null): mixed
     {

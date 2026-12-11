@@ -1,0 +1,52 @@
+# Headless Browser Blocking
+#
+# Preset-Version: 1 — see CHANGELOG.md in this directory for what has
+# changed about what this blocks, separately from the library version.
+#
+# Refuses headless browsers that name themselves in the user agent: Lightpanda,
+# HeadlessChrome (Chrome's old headless mode, and Puppeteer's default before
+# Chrome 112) and PhantomJS. Two production Drupal sites wrote this rule by hand
+# after their logs showed Lightpanda in force: one saw 8,136 search requests in a
+# week; the other about 124,000 requests in a day from about 122,000 addresses,
+# 98% of which sent one request.
+#
+# USAGE:
+#   configs:
+#     - "{presets_dir}/headless-browsers.yml"
+#
+# REFUSED, NOT BANNED (`record: false`):
+# The match is on the user agent, which costs nothing to check on every request,
+# so a ban adds no protection. Against traffic spread one request per address, a
+# ban would only write a storage row for every address that will never come back.
+#
+# WHAT THIS CANNOT DO:
+# Only browsers that announce themselves are caught. Puppeteer and Playwright in
+# headful mode, or Chrome's new headless mode (Chrome 112+, which sends an
+# ordinary Chrome user agent), do not. Neither does anything that changes its UA.
+#
+# DELIBERATELY NOT HERE:
+# curl, python-requests, Go-http-client and other HTTP libraries. They often
+# belong to legitimate integrations (monitoring, payment callbacks, feeds), so
+# blocking them is a per-site decision.
+#
+# WITH A CHALLENGE RULE:
+# Challenge rules run before block rules. A challenge rule on the same paths (a
+# search challenge, say) serves these browsers the challenge, and Lightpanda runs
+# JavaScript, so it can solve one. For the block to win, add the negated
+# condition to the challenge rule in a `type: AND` group. `firewall-check --lint` reports
+# the overlap. See docs/reference/evaluation-order.md.
+#
+# malicious-requests.yml scores /headless|phantom|selenium|puppeteer/i at 10,
+# below its lowest blocking threshold, and does not know Lightpanda. Using both
+# is fine: this refuses first.
+
+plugins:
+  - plugin: "Kanopi\\Firewall\\Plugins\\Url"
+    response: block
+    weight: -50
+    enable: true
+    metadata:
+      name: headless-browsers
+      record: false
+    config:
+      - header.user-agent@regex:#(lightpanda|headlesschrome|phantomjs)#i

@@ -1,5 +1,20 @@
-logger:
-  - class: "\\Monolog\\Handler\\StreamHandler"
-    args:
-      - "/files/private/firewall.log"
-      - "Monolog\\Level::INFO"
+# RETIRED in 2.39.0 (#500). This file no longer configures anything.
+#
+# It wrote every firewall event to /files/private/firewall.log. On Pantheon /files is a
+# network filesystem, and the writes are synchronous, at INFO, and heaviest during an
+# attack, so logging slowed and hung the requests the firewall was protecting. Off
+# Pantheon it stopped the firewall from starting.
+#
+# It is kept, empty, only so an existing include keeps loading: a missing include is a
+# load error, which require_config turns into a refusal to start. Every load reports a
+# warning.
+#
+# Remove the include. To keep a record, log to the database instead, at Warning, through
+# the connection storage-pantheon.yml already opens. See docs/configuration/logging.md,
+# "Database logging".
+
+retired: >-
+  logging-pantheon.yml wrote to Pantheon's slow /files filesystem on the request path and
+  has been retired (#500). Remove the include. To keep a log, use DatabaseHandler at
+  Warning with storage-pantheon.yml's connection: see "Database logging" in
+  docs/configuration/logging.md.

@@ -568,8 +568,8 @@ class DatabaseHandlerTest extends AbstractTestCase
             static fn(LogRecord $record): bool => str_contains((string) ($record->context['sql'] ?? ''), 'INSERT INTO firewall_log')
         );
 
-        // Fourteen columns, so 71 rows a statement under SQLite's 999
-        // parameters: 71 + 71 + 8.
+        // Fifteen columns, so 66 rows a statement under SQLite's 999
+        // parameters: 66 + 66 + 18.
         self::assertCount(3, $inserts);
 
         $messages = array_column($this->rows(), 'message');
@@ -1420,5 +1420,193 @@ class DatabaseHandlerTest extends AbstractTestCase
         } catch (\Throwable) {
             return [];
         }
+    }
+
+    /**
+     * A verdict lands in its own column, and leaves the context blob (#490).
+     */
+    public function testAVerdictIsWrittenToTheOutcomeColumn(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Sending challenge response', [
+            'outcome' => 'challenged',
+            'plugin_name' => 'search',
+            'provider' => 'altcha',
+        ]));
+        $handler->handle($this->record(Level::Warning, 'Database table is behind the schema'));
+        $handler->flush();
+
+        $rows = $this->rows();
+        self::assertSame('challenged', $rows[0]['outcome']);
+        self::assertSame(['provider' => 'altcha'], json_decode($rows[0]['context'], true));
+        self::assertNull($rows[1]['outcome'], 'A record that is not a verdict has no outcome.');
+    }
+
+    /**
+     * Only the firewall's own vocabulary is promoted.
+     *
+     * A custom plugin's `outcome` can be anything, and anything is not what the
+     * column holds: it stays in `context`, where it cannot overflow the column.
+     */
+    public function testAnOutcomeTheFirewallDoesNotNameStaysInContext(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Custom', ['outcome' => str_repeat('x', 64)]));
+        $handler->handle($this->record(Level::Warning, 'Custom', ['outcome' => ['not' => 'a string']]));
+        $handler->flush();
+
+        $rows = $this->rows();
+        self::assertNull($rows[0]['outcome']);
+        self::assertSame(['outcome' => str_repeat('x', 64)], json_decode($rows[0]['context'], true));
+        self::assertNull($rows[1]['outcome']);
+    }
+
+    /**
+     * Per-rule outcomes over a window are one query, with no string matching.
+     */
+    public function testWhatEachRuleDidIsOneGroupBy(): void
+    {
+        $handler = $this->createHandler();
+        foreach ([['search', 'challenged'], ['search', 'challenged'], ['search', 'would_block'], ['scanner', 'blocked']] as [$rule, $outcome]) {
+            $handler->handle($this->record(Level::Warning, 'Verdict', ['plugin_name' => $rule, 'outcome' => $outcome]));
+        }
+
+        $handler->flush();
+
+        $counts = $this->connection()->fetchAllAssociative(
+            'SELECT plugin_name, outcome, COUNT(*) AS n FROM firewall_log WHERE logged_at >= ? '
+            . 'GROUP BY plugin_name, outcome ORDER BY plugin_name, outcome',
+            [time() - 3600]
+        );
+
+        self::assertSame([
+            ['plugin_name' => 'scanner', 'outcome' => 'blocked', 'n' => 1],
+            ['plugin_name' => 'search', 'outcome' => 'challenged', 'n' => 2],
+            ['plugin_name' => 'search', 'outcome' => 'would_block', 'n' => 1],
+        ], array_map(
+            static fn(array $row): array => ['plugin_name' => $row['plugin_name'], 'outcome' => $row['outcome'], 'n' => (int) $row['n']],
+            $counts
+        ));
+    }
+
+    /**
+     * Drop the column and its index, leaving the table as 2.38 created it.
+     */
+    private function dropOutcomeColumn(): void
+    {
+        $this->connection()->executeStatement('DROP INDEX firewall_log_logged_at_plugin_name_outcome_idx');
+        $this->connection()->executeStatement('ALTER TABLE firewall_log DROP COLUMN outcome');
+    }
+
+    /**
+     * A table from before `outcome` keeps logging, with the outcome in context.
+     *
+     * Logging stopping until someone ran `bin/firewall-migrate` would be a worse
+     * failure than the one this column fixes. The first verdict finds the column
+     * missing, says so once, and the row is written without it.
+     */
+    public function testATableWithoutTheColumnKeepsLoggingTheOutcomeInContext(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Creates the table'));
+        $handler->flush();
+        $this->dropOutcomeColumn();
+
+        $old = $this->createHandler();
+        $internal = $this->quietInternalLogger($old);
+        $old->handle($this->record(Level::Warning, 'Request blocked by plugin', ['outcome' => 'blocked', 'mode' => 'block']));
+        $old->flush();
+        $old->handle($this->record(Level::Warning, 'Sending challenge response', ['outcome' => 'challenged']));
+        $old->flush();
+
+        $rows = $this->rows();
+        self::assertSame(['Creates the table', 'Request blocked by plugin', 'Sending challenge response'], array_column($rows, 'message'));
+        self::assertSame(['mode' => 'block', 'outcome' => 'blocked'], json_decode($rows[1]['context'], true));
+        self::assertSame(['outcome' => 'challenged'], json_decode($rows[2]['context'], true));
+        self::assertCount(1, array_filter(
+            $internal->getRecords(),
+            static fn(LogRecord $record): bool => str_contains($record->message, 'no `outcome` column')
+        ), 'Said once, not once per flush.');
+    }
+
+    /**
+     * A batch with no verdict never names the column, so an old table is not asked.
+     */
+    public function testABatchWithNoVerdictDoesNotTouchTheColumn(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Creates the table'));
+        $handler->flush();
+        $this->dropOutcomeColumn();
+
+        $old = $this->createHandler();
+        $internal = $this->quietInternalLogger($old);
+        $old->handle($this->record(Level::Warning, 'Not a verdict'));
+        $old->flush();
+
+        self::assertSame(['Creates the table', 'Not a verdict'], array_column($this->rows(), 'message'));
+        self::assertSame([], array_filter(
+            $internal->getRecords(),
+            static fn(LogRecord $record): bool => $record->level->value >= Level::Warning->value
+        ));
+    }
+
+    /**
+     * A table missing some other column still fails as it always did.
+     *
+     * The retry without `outcome` is only remembered if it worked.
+     */
+    public function testATableMissingAnotherColumnIsStillAFailure(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Creates the table'));
+        $handler->flush();
+        $this->dropOutcomeColumn();
+        $this->connection()->executeStatement('ALTER TABLE firewall_log DROP COLUMN user_agent');
+
+        $old = $this->createHandler();
+        $internal = $this->quietInternalLogger($old);
+        $old->handle($this->record(Level::Warning, 'Verdict', ['outcome' => 'blocked']));
+        $old->flush();
+
+        self::assertSame(['Creates the table'], array_column($this->rows(), 'message'));
+        self::assertNotSame([], array_filter(
+            $internal->getRecords(),
+            static fn(LogRecord $record): bool => str_contains($record->message, 'Failed to write a firewall log record')
+        ));
+    }
+
+    /**
+     * Migrating adds the column and the index, and outcomes go to the column again.
+     */
+    public function testMigratingAddsTheOutcomeColumnAndItIsUsedAtOnce(): void
+    {
+        $handler = $this->createHandler();
+        $handler->handle($this->record(Level::Warning, 'Creates the table'));
+        $handler->flush();
+        $this->dropOutcomeColumn();
+
+        $writer = $this->createHandler();
+        $this->quietInternalLogger($writer);
+        $writer->handle($this->record(Level::Warning, 'Before', ['outcome' => 'blocked']));
+        $writer->flush();
+
+        $pending = array_column($this->createHandler()->pendingSchemaChanges(), 'name');
+        self::assertContains('outcome', $pending);
+        self::assertContains('firewall_log_logged_at_plugin_name_outcome_idx', $pending);
+
+        $applied = array_column(array_filter(
+            $writer->migrateSchema(),
+            static fn(array $result): bool => $result['applied']
+        ), 'name');
+        self::assertContains('outcome', $applied);
+        self::assertContains('firewall_log_logged_at_plugin_name_outcome_idx', $applied);
+
+        $writer->handle($this->record(Level::Warning, 'After', ['outcome' => 'challenged']));
+        $writer->flush();
+
+        $rows = $this->rows();
+        self::assertNull($rows[1]['outcome'], 'Not backfilled: it is in that row\'s context.');
+        self::assertSame('challenged', $rows[2]['outcome']);
     }
 }

@@ -545,4 +545,58 @@ class RedisStorageTest extends AbstractTestCase
         $this->assertSame(0, $this->storage($redis)->enter('tarpit', 60));
     }
 
+    /**
+     * An add is one `SET ... NX EX` command, so Redis decides who was first (#486).
+     */
+    public function testAnAddIsOneSetNxWithATtl(): void
+    {
+        $redis = $this->connectedRedis();
+        $redis->expects($this->once())
+            ->method('set')
+            ->with('firewall:block:fw_challenge_solution:abc', $this->stringContains('"client"'), ['nx', 'ex' => 300])
+            ->willReturn(true);
+        $redis->expects($this->never())->method('setex');
+        $redis->expects($this->never())->method('zAdd');
+
+        $this->assertTrue($this->storage($redis)->add('fw_challenge_solution:abc', ['client' => 'c'], 300));
+    }
+
+    /**
+     * A permanent add sets no TTL.
+     */
+    public function testAPermanentAddIsSetNxAlone(): void
+    {
+        $redis = $this->connectedRedis();
+        $redis->expects($this->once())->method('set')->with($this->anything(), $this->anything(), ['nx'])->willReturn(true);
+
+        $this->assertTrue($this->storage($redis)->add('k', ['n' => 1], 0));
+    }
+
+    /**
+     * NX refusing the write is "already there".
+     */
+    public function testARefusedAddIsAlreadyThere(): void
+    {
+        $redis = $this->connectedRedis();
+        $redis->method('set')->willReturn(false);
+
+        $this->assertFalse($this->storage($redis)->add('k', ['n' => 1], 60));
+    }
+
+    /**
+     * A server that throws, a value that cannot be encoded, and no connection
+     * at all are each "unknown", never "already there".
+     */
+    public function testAnAddThatCannotBeAnsweredIsUnknown(): void
+    {
+        $failing = $this->connectedRedis();
+        $failing->method('set')->willThrowException(new \RedisException('connection lost'));
+        $this->assertNull($this->storage($failing)->add('k', ['n' => 1], 60));
+
+        $this->assertNull($this->storage($this->connectedRedis())->add('k', ['bad' => NAN], 60));
+
+        $unusable = $this->createMock(Redis::class);
+        $unusable->method('echo')->willThrowException(new \RuntimeException('connection refused'));
+        $this->assertNull($this->storage($unusable)->add('k', ['n' => 1], 60));
+    }
 }

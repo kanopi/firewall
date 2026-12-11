@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Kanopi\Firewall\Plugins;
 
 use Kanopi\Firewall\Logging\LoggingTrait;
+use Kanopi\Firewall\Logging\Outcome;
 use Kanopi\Firewall\Utility\LazyObjectRegistry;
 use Kanopi\Firewall\Utility\Schedule;
 use Symfony\Component\HttpFoundation\Request;
@@ -258,6 +259,7 @@ class PluginManager
                 // different message so a query counting matches can tell the
                 // two apart without parsing prose (#201).
                 $this->getLogger()->warning('Rule matched in observe mode - not enforced', $this->getContext($request, [
+                    Outcome::KEY => Outcome::Observed->value,
                     'plugin_name' => $pluginName,
                     'plugin_type' => $plugin::class,
                     'enforced' => false,

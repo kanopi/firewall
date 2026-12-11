@@ -119,15 +119,15 @@ anything:
 
 ```yaml
 configs:
-  - "{presets_dir}/storage-pantheon.yml"    # block list in the site database
-  - "{presets_dir}/logging-pantheon.yml"    # logs to /files/private/firewall.log
+  - "{presets_dir}/storage-pantheon.yml"      # block list in the site database
+  - "{presets_dir}/challenge-pantheon.yml"    # a pass cookie the CDN forwards
 ```
 
 | | |
 |---|---|
 | **In front** | Fastly. Pantheon does not expose arbitrary VCL, so the [GeoLocation edge headers](../plugins/geolocation.md) available on other Fastly deployments are not there |
 | **Storage** | The site database, via `PRESSFLOW_SETTINGS` — no extra service to provision |
-| **Logs** | `/files/private/`, which is writable and not web-served |
+| **Logs** | The site database, with [`DatabaseHandler`](../configuration/logging.md#database-logging) on `storage-pantheon.yml`'s connection. Not `/files`: it is a network filesystem, and writing to it on the request path slows and hangs requests. `logging-pantheon.yml`, which did, is [retired](../presets/available.md#logging-pantheonyml-retired) |
 | **Rate limits** | The same database, or Redis on plans that include it |
 
 The `%env(safe:…)%` chain in `storage-pantheon.yml` is worth reading if you are writing a
@@ -135,24 +135,6 @@ recipe for another host: it pulls credentials out of a JSON blob, decoding it wi
 on every token, and falls back to DDEV's `db`/`db`@`db:3306` when the variable is absent. So
 the preset works under DDEV as well, but on any other host without a `db` server the storage
 cannot connect. See [Environment Variables](../configuration/environment-variables.md).
-
-!!! warning "`logging-pantheon.yml` is not safe to include off-platform"
-
-    It writes to `/files/private/`, which exists on Pantheon and nowhere else. Included
-    anywhere it does not, Monolog cannot create the directory and **the firewall does not
-    start at all**:
-
-    ```
-    UnexpectedValueException: There is no existing directory at "/files/private"
-    and it could not be created: Read-only file system
-    ```
-
-    Guard it behind whatever tells your code which environment it is in, rather than
-    including it unconditionally in a config shared with local development.
-
-    That a log destination can stop the firewall from starting at all is
-    [#346](https://github.com/kanopi/firewall/issues/346); everywhere else in the library, a
-    backend that cannot be reached degrades and is reported.
 
 ## Plain nginx + php-fpm
 

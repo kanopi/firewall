@@ -99,6 +99,40 @@ Combine multiple conditions with logical operators:
         - "query.api_key@exists"
 ```
 
+## A negated condition among alternatives
+
+A plugin's `config:` list is first-match-wins, and so is a `type: OR` group: any one
+condition is enough. A negated condition among them is enough on its own, and it is true for
+almost every request. This rule does not challenge searches by non-Lightpanda clients; it
+challenges **every request on the site** that is not from Lightpanda:
+
+```yaml
+config:
+  - "path@starts_with:/search"
+  - "!header.user-agent@contains:Lightpanda"   # true on every path, for everyone else
+```
+
+It is an easy rule to end up with. Challenge rules run before block rules, so to let a block
+win you add the block's condition, negated, to the challenge rule. On a list of alternatives
+(`match_type: any` in the Drupal and WordPress UIs) that widens the challenge instead of
+narrowing it. Require both with an AND group (`match_type: all`):
+
+```yaml
+config:
+  - type: AND
+    rules:
+      - "path@starts_with:/search"
+      - "!header.user-agent@contains:Lightpanda"
+```
+
+`bin/firewall-check --lint` warns when a list or OR group holds both a plain condition and a negated
+one. A negation is a leading `!`, `negate: true`, `not_equals`, or `#none` / `matches: none`.
+It does not warn about:
+
+- **a negated `exists`**, since "no user agent, or a blank one, or a scanner's" is the usual
+  way to catch a missing header;
+- **a list of only negations**, where matching everything but X is more likely what was meant.
+
 ## When a rule does not match
 
 A rule the evaluator cannot interpret matches nothing. For a `block` plugin that is

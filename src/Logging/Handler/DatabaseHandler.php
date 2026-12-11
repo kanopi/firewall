@@ -13,10 +13,12 @@ namespace Kanopi\Firewall\Logging\Handler;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Schema\Column;
+use Doctrine\DBAL\Exception\InvalidFieldNameException;
 use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Schema\Table;
 use Doctrine\DBAL\Types\Type;
 use Kanopi\Firewall\Logging\LoggingFactory;
+use Kanopi\Firewall\Logging\Outcome;
 use Kanopi\Firewall\Traits\DatabaseTrait;
 use Kanopi\Firewall\Utility\DegradedBackends;
 use Monolog\Handler\AbstractProcessingHandler;
@@ -108,6 +110,22 @@ class DatabaseHandler extends AbstractProcessingHandler
     ];
 
     /**
+     * Tables known to be missing the `outcome` column, by connection and table.
+     *
+     * A table created before 2.39.0 has no `outcome` until `bin/firewall-migrate`
+     * adds it, and a firewall that stopped logging until then would be worse
+     * than one that logs the outcome into `context` instead. The first insert
+     * that names the column finds out; this keeps every later one in the same
+     * process from asking again (#490). That is one PHP process: under PHP-FPM
+     * or mod_php statics last one request, so until the migration runs each
+     * request that logs a verdict pays one failed insert and one warning. The
+     * warning is the point -- it says to run `bin/firewall-migrate`.
+     *
+     * @var array<string, bool>
+     */
+    private static array $outcomeColumnMissing = [];
+
+    /**
      * Table this handler writes to.
      */
     private string $table;
@@ -194,7 +212,7 @@ class DatabaseHandler extends AbstractProcessingHandler
      *     `debug` on this handler means a row per allowed request.
      *   - `bubble`: whether handled records continue down the stack.
      *   - `buffer`: hold records in memory and write them together at
-     *     shutdown, in one statement per 71 records rather than one round
+     *     shutdown, in one statement per 66 records rather than one round
      *     trip each. On by default.
      *   - `buffer_limit`: flush early once this many records are held. `0`
      *     (the default) holds everything until shutdown.
@@ -270,6 +288,11 @@ class DatabaseHandler extends AbstractProcessingHandler
                     new Column('host', Type::getType('string'), ['length' => 255, 'default' => '']),
                     new Column('user_agent', Type::getType('text'), ['default' => '']),
                     new Column('context', Type::getType('text'), ['default' => '']),
+                    // Nullable, unlike every column above: most records are not a
+                    // verdict, and NULL is the honest answer for them. It also makes
+                    // the column one `bin/firewall-migrate` can add to a table that
+                    // already has rows (#490).
+                    new Column('outcome', Type::getType('string'), ['length' => 32, 'notnull' => false, 'default' => null]),
                 ],
                 [
                     new Index('PRIMARY', ['id'], true, true),
@@ -290,6 +313,9 @@ class DatabaseHandler extends AbstractProcessingHandler
                     // scans the table to group, so "last day" cost nearly what
                     // "all history" did: 0.42 s against 0.02 s on 2.8M rows.
                     new Index($this->indexName('logged_at_plugin_name'), ['logged_at', 'plugin_name']),
+                    // "What did each rule do this week" -- `GROUP BY plugin_name,
+                    // outcome` over a time range -- from the index alone (#490).
+                    new Index($this->indexName('logged_at_plugin_name_outcome'), ['logged_at', 'plugin_name', 'outcome']),
                 ]
             ),
         ];
@@ -390,13 +416,62 @@ class DatabaseHandler extends AbstractProcessingHandler
      */
     private function insertRows(array $rows): void
     {
+        $memoKey = $this->outcomeMemoKey();
+
+        if (self::$outcomeColumnMissing[$memoKey] ?? false) {
+            $this->executeInsert($this->foldOutcomeIntoContext($rows));
+
+            return;
+        }
+
+        // A batch with no verdict in it does not name the column, so a table
+        // that lacks it is only ever asked about it by a record that has one.
+        if (array_filter(array_column($rows, 'outcome'), static fn(mixed $value): bool => $value !== null) === []) {
+            $this->executeInsert(array_map(static function (array $row): array {
+                unset($row['outcome']);
+
+                return $row;
+            }, $rows));
+
+            return;
+        }
+
+        try {
+            $this->executeInsert($rows);
+        } catch (InvalidFieldNameException $invalidFieldNameException) {
+            // Most likely a table from before `outcome` existed. Retried without
+            // it, and remembered only if that worked: a table missing some other
+            // column fails the retry too, and that is reported as it always was.
+            $this->executeInsert($this->foldOutcomeIntoContext($rows));
+            self::$outcomeColumnMissing[$memoKey] = true;
+
+            $this->getLogger()->warning('The firewall log table has no `outcome` column, so outcomes are written into `context`; run bin/firewall-migrate to add it', [
+                'table' => $this->table,
+                'error' => $invalidFieldNameException->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Write rows in one multi-row `INSERT`.
+     *
+     * Multi-row `VALUES` is common to every platform this handler targets:
+     * MySQL, MariaDB, PostgreSQL, and SQLite from 3.7.11. Identifiers are
+     * written as `Connection::insert()` wrote them, unquoted, so a table name
+     * that worked before still resolves to the same table.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     *   Rows that all carry the same columns in the same order.
+     */
+    private function executeInsert(array $rows): void
+    {
         $columns = array_keys($rows[0]);
         $tuple = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
 
         $parameters = [];
         foreach ($rows as $row) {
             foreach ($columns as $column) {
-                $parameters[] = $row[$column] ?? '';
+                $parameters[] = array_key_exists($column, $row) ? $row[$column] : '';
             }
         }
 
@@ -412,12 +487,46 @@ class DatabaseHandler extends AbstractProcessingHandler
     }
 
     /**
+     * Put each row's outcome back into its `context`, and drop the column.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     *   Rows from `toRow()`.
+     *
+     * @return array<int, array<string, mixed>>
+     *   The rows, for a table without the column.
+     */
+    private function foldOutcomeIntoContext(array $rows): array
+    {
+        return array_map(static function (array $row): array {
+            $outcome = $row['outcome'] ?? null;
+            unset($row['outcome']);
+
+            if (is_string($outcome)) {
+                $context = json_decode((string) $row['context'], true);
+                $context = is_array($context) ? $context : [];
+                $context[Outcome::KEY] = $outcome;
+                $row['context'] = json_encode($context, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '{}';
+            }
+
+            return $row;
+        }, $rows);
+    }
+
+    /**
+     * What `$outcomeColumnMissing` is keyed by for this handler's table.
+     */
+    private function outcomeMemoKey(): string
+    {
+        return self::tableMemoKey($this->connection->getParams(), $this->table) ?? 'object:' . spl_object_id($this);
+    }
+
+    /**
      * Rows per statement that keep it under 999 bound parameters.
      *
      * SQLite's historical limit, and the lowest of the platforms supported.
      * MySQL and PostgreSQL take far more, but one fixed rule is one code path,
      * and past a few dozen rows per statement the round trip is already paid
-     * for: fourteen columns makes it 71.
+     * for: fifteen columns makes it 66.
      *
      * @param array<string, mixed> $row
      *   A representative row.
@@ -726,7 +835,12 @@ class DatabaseHandler extends AbstractProcessingHandler
             return [];
         }
 
-        return $this->connectedMigrateSchema();
+        $results = $this->connectedMigrateSchema();
+
+        // A table that just gained `outcome` is written with it from now on.
+        unset(self::$outcomeColumnMissing[$this->outcomeMemoKey()]);
+
+        return $results;
     }
 
     /**
@@ -756,6 +870,16 @@ class DatabaseHandler extends AbstractProcessingHandler
             unset($context[$key]);
 
             $row[$key] = is_scalar($value) ? (string) $value : '';
+        }
+
+        // Only a verdict the firewall itself names. Anything else under the
+        // key -- a custom plugin's own `outcome` -- stays in `context`, where
+        // it cannot be longer than the column or collide with the vocabulary.
+        $outcome = $context[Outcome::KEY] ?? null;
+        $row['outcome'] = null;
+        if (is_string($outcome) && Outcome::tryFrom($outcome) instanceof Outcome) {
+            $row['outcome'] = $outcome;
+            unset($context[Outcome::KEY]);
         }
 
         // The remainder, so a column that was never promoted — `mode`,

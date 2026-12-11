@@ -11,7 +11,7 @@ interface for writing your own, see [Challenge Responses](../plugins/challenges.
 
 ```yaml
 challenge:
-  provider: math                # start here; see below for the alternatives
+  provider: altcha              # see below for the alternatives
   secret: '%env(FIREWALL_CHALLENGE_SECRET)%'   # REQUIRED — long, random, from the environment
   cookie_name: fw_challenge_pass
   header_name: X-Firewall-Challenge
@@ -102,13 +102,17 @@ The choice is mostly about what you are willing to depend on:
 
 | | Depends on | Visitor does | Use when |
 |---|---|---|---|
-| `math` | nothing | answers a sum | You need it to work under a strict CSP, offline, or with no third party involved |
+| `math` | nothing | answers a sum | You only want to stop clients that never read the page: anything that parses it passes |
 | `altcha` | nothing external | nothing — the browser solves a proof-of-work | You want bots to pay CPU without a visitor clicking anything |
 | `turnstile` | Cloudflare, reachable from the browser *and* your server | ticks a widget | You want the strongest bot resistance and already use Cloudflare |
 | `recaptcha` | Google, same reachability | ticks a box, or nothing on v3 | You already run reCAPTCHA elsewhere |
 
-Start with `math` if you are unsure. It has no external dependency, so there is nothing to
-configure and nothing to break, and swapping it later is a one-line change.
+Start with `altcha` if you are unsure. It has no third party either, and the visitor does
+nothing, but every solve costs the client real CPU, and a solution works once.
+
+Not `math`, even though it is the default when `challenge.provider` is not set. The question
+is in the page, so a script that reads the page and adds two numbers passes; it stops only
+clients that do not parse HTML. `bin/firewall-check --lint` warns about every rule it answers.
 
 A rule can override the default with `metadata.challenge_provider` — see
 [Per-plugin providers](../plugins/challenges.md#per-plugin-providers). A pass token is only

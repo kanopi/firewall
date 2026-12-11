@@ -12,8 +12,14 @@ declare(strict_types=1);
 namespace Kanopi\Firewall\Diagnostics;
 
 use Kanopi\Firewall\Challenge\ChallengePage;
+use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Page\BlockPage;
+use Kanopi\Firewall\Plugins\IpAddress;
 use Kanopi\Firewall\Plugins\PluginInterface;
+use Kanopi\Firewall\Source\Fetcher\LocalFetcher;
+use Kanopi\Firewall\Source\SourceCache;
+use Kanopi\Firewall\Source\SourceLoader;
+use Kanopi\Firewall\Source\SourceManager;
 use Kanopi\Firewall\Utility\Config;
 use Kanopi\Firewall\Utility\Connections;
 use Kanopi\Firewall\Tarpit\TarpitGate;
@@ -91,6 +97,16 @@ class ConfigLinter
             );
         }
 
+        // A retired preset, among others, is a warning rather than an error: it
+        // loads, as nothing, and says what to do instead (#500).
+        foreach (Config::getLoadWarnings() as $warning) {
+            $findings[] = Diagnosis::warning(
+                'Config loaded with a warning: ' . $warning['file'],
+                $warning['message'],
+                'configuration/loading-and-includes.md'
+            );
+        }
+
         // Before the rules, and whether or not there are any: a storage or a
         // logger can name a connection as well. Checked without building one --
         // a lint should not open connections (#395).
@@ -143,7 +159,15 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
+        foreach ($this->checkNegationInOr($plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
         foreach ($this->checkLiteralWildcards($plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
+        foreach ($this->checkServedInsteadOfBlock($plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
 
@@ -160,6 +184,10 @@ class ConfigLinter
         }
 
         foreach ($this->checkChallengeTtl($config, $plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
+        foreach ($this->checkMathProvider($config, $plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
 
@@ -726,6 +754,457 @@ class ConfigLinter
     }
 
     /**
+     * Challenge and redirect rules that are served instead of a block rule (#489, #501).
+     *
+     * Buckets run in a fixed order: challenge, then redirect, then block. A request
+     * matching a challenge or redirect rule **and** a block rule never reaches the
+     * block. A challenge serves an interstitial, usually a 200 and on hosts that bill
+     * per visit a billed one; a redirect sends a 30x, and records nothing unless it
+     * says `record: true`. Where the operator wrote a rule expecting a 403 and a ban,
+     * there is neither. Weights only sort within a bucket, so nothing in the block
+     * rule can win this.
+     *
+     * Reported when the two can provably match one request (see `RuleOverlap`):
+     * typically one scoped by path and the block scoped by user agent, which share no
+     * variable to tell them apart. Once the earlier rule carries the block's
+     * condition negated, or a bound the block's contradicts (`<= 10` beside `> 10`),
+     * they cannot both match and this stays quiet. Anything the comparison cannot
+     * reason about -- two regexes, `#all` -- counts as no overlap, so the error is a
+     * missed overlap rather than an invented one.
+     *
+     * A challenge in front of a redirect is not reported. A solved challenge skips
+     * the challenge bucket, so the visitor still reaches the redirect: "prove you
+     * are a person, then go there" is a common intent, not a rule that never runs.
+     *
+     * Every rule must be a rule list the linter can read, enabled, and enforcing: a
+     * `mode: log` rule serves nothing. One finding per earlier rule, naming every
+     * block rule it hides.
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkServedInsteadOfBlock(array $plugins): array
+    {
+        $earlier = ['challenge' => [], 'redirect' => []];
+        $blocks = [];
+
+        foreach ($plugins as $plugin) {
+            $matcher = $this->enforcedMatcher($plugin);
+            if ($matcher === null) {
+                continue;
+            }
+
+            $response = $plugin['response'] ?? 'block';
+            if ($response === 'block') {
+                $blocks[] = [$plugin, $matcher];
+            } elseif (is_string($response) && isset($earlier[$response])) {
+                $earlier[$response][] = [$plugin, $matcher];
+            }
+        }
+
+        $findings = [];
+
+        foreach ($earlier as $response => $rules) {
+            foreach ($rules as [$rule, $matcher]) {
+                $hidden = [];
+
+                foreach ($blocks as [$block, $blockMatcher]) {
+                    if ($this->canBothMatch($rule, $matcher, $block, $blockMatcher)) {
+                        $hidden[] = '"' . $this->nameOf($block) . '"';
+                    }
+                }
+
+                if ($hidden === []) {
+                    continue;
+                }
+
+                $findings[] = Diagnosis::warning(
+                    sprintf(
+                        '%s rule "%s" is served instead of block rule%s %s for requests matching both',
+                        ucfirst($response),
+                        $this->nameOf($rule),
+                        count($hidden) === 1 ? '' : 's',
+                        implode(', ', $hidden)
+                    ),
+                    $response === 'challenge'
+                        ? 'Challenge rules run before block rules, whatever their weights, so those requests get the '
+                        . 'challenge page rather than a 403, and nothing is written to the block list. To let the block win, add its '
+                        . 'condition, negated, to the challenge rule in a `type: AND` group, or bound the challenge '
+                        . 'so the two cannot both match.'
+                        : 'Redirect rules run before block rules, whatever their weights, so those requests are sent to '
+                        . '`metadata.redirect_to` rather than refused, and nothing is written to the block list unless the redirect '
+                        . 'sets `metadata.record: true`. To let the block win, add its condition, negated, to the redirect rule '
+                        . 'in a `type: AND` group, or bound the redirect so the two cannot both match.',
+                    $response === 'challenge'
+                        ? 'reference/evaluation-order.md#a-challenge-rule-beats-a-block-rule-on-the-same-request'
+                        : 'reference/evaluation-order.md#a-redirect-rule-beats-a-block-rule-on-the-same-request'
+                );
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * What a rule matches on, if it enforces and the linter can read it.
+     *
+     * A rule list, as `RuleOverlap` reads one; or an `IpAddress` rule's address
+     * list (#503). Anything else -- `Crs`, `RateLimit`, a plugin's own config shape
+     * -- is not compared.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array{0: string, 1: array<int, mixed>}|null
+     *   `rules` or `addresses`, and the list.
+     */
+    private function enforcedMatcher(array $plugin): ?array
+    {
+        $rules = $this->enforcedRuleList($plugin);
+        if ($rules !== null) {
+            return ['rules', $rules];
+        }
+
+        if ($this->classOf($plugin) !== IpAddress::class || !$this->enforces($plugin)) {
+            return null;
+        }
+
+        $addresses = $plugin['config'] ?? [];
+        if (!is_array($addresses) || !array_is_list($addresses)) {
+            return null;
+        }
+
+        $addresses = array_merge($this->sourceEntries($plugin), $addresses);
+
+        return $addresses === [] ? null : ['addresses', $addresses];
+    }
+
+    /**
+     * The entries a rule's `metadata.sources` contribute, without fetching anything (#502).
+     *
+     * A local list is read and decoded the way the runtime decodes it: `LocalFetcher`
+     * for the bytes, `SourceLoader::pipeline()` for the format, selection, template and
+     * validation. A remote one is read from the source cache if it is there. Nothing is
+     * fetched and nothing is written: a linter that warmed the cache, or reached the
+     * network, would be doing the firewall's job at the wrong time.
+     *
+     * A source that cannot be read this way -- remote and never fetched, missing,
+     * malformed -- contributes nothing. That makes the comparison miss overlaps rather
+     * than invent them, as everywhere else in it. Entries come first, as
+     * `mergeSourceEntries()` puts them.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array<int, mixed>
+     *   Entries, in declaration order.
+     */
+    private function sourceEntries(array $plugin): array
+    {
+        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+        $declared = $metadata['sources'] ?? null;
+        if (!is_array($declared) || $declared === []) {
+            return [];
+        }
+
+        try {
+            $definitions = (new SourceManager())->definitions($declared);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $entries = [];
+        $sourceLoader = new SourceLoader();
+        $sourceCache = new SourceCache();
+
+        foreach ($definitions as $definition) {
+            try {
+                $loaded = $definition->isRemote()
+                    ? $sourceCache->entries($definition)
+                    : $sourceLoader->pipeline($definition, (string) (new LocalFetcher())->fetch($definition)->body);
+            } catch (\Throwable) {
+                continue;
+            }
+
+            array_push($entries, ...array_values($loaded ?? []));
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Whether two rules can provably match one request.
+     *
+     * @param array<string, mixed> $a
+     *   A declared rule.
+     * @param array{0: string, 1: array<int, mixed>} $matcherA
+     *   What it matches on.
+     * @param array<string, mixed> $b
+     *   Another.
+     * @param array{0: string, 1: array<int, mixed>} $matcherB
+     *   What that matches on.
+     */
+    private function canBothMatch(array $a, array $matcherA, array $b, array $matcherB): bool
+    {
+        [$kindA, $listA] = $matcherA;
+        [$kindB, $listB] = $matcherB;
+
+        return match (true) {
+            $kindA === 'rules' && $kindB === 'rules' => RuleOverlap::canBothMatch($this->classOf($a), $listA, $this->classOf($b), $listB),
+            $kindA === 'addresses' && $kindB === 'addresses' => RuleOverlap::canBothMatchAddresses($listA, $listB),
+            $kindA === 'addresses' => RuleOverlap::canMatchBesideAddresses($listA, $this->classOf($b), $listB),
+            default => RuleOverlap::canMatchBesideAddresses($listB, $this->classOf($a), $listA),
+        };
+    }
+
+    /**
+     * Whether a rule is enabled and enforcing: a `mode: log` rule serves nothing.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     */
+    private function enforces(array $plugin): bool
+    {
+        if (!($plugin['enable'] ?? true)) {
+            return false;
+        }
+
+        $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+        $mode = $metadata['mode'] ?? null;
+
+        return !is_string($mode) || strtolower(trim($mode)) !== 'log';
+    }
+
+    /**
+     * A plugin's rule list, as it runs, if it enforces and is a rule list at all.
+     *
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     *
+     * @return array<int, mixed>|null
+     *   The rules, with what `RuleDiagnostics` repairs repaired; NULL to leave the
+     *   plugin out.
+     */
+    private function enforcedRuleList(array $plugin): ?array
+    {
+        if (!$this->enforces($plugin)) {
+            return null;
+        }
+
+        $rules = $plugin['config'] ?? [];
+        if (!is_array($rules) || !array_is_list($rules)) {
+            return null;
+        }
+
+        $known = $this->knownVariablesOf($this->classOf($plugin));
+        if ($known === []) {
+            return null;
+        }
+
+        $rules = array_merge($this->sourceEntries($plugin), $rules);
+        if ($rules === []) {
+            return null;
+        }
+
+        return array_values(RuleDiagnostics::inspect($rules, $known)['rules']);
+    }
+
+    /**
+     * @param array<string, mixed> $plugin
+     *   A declared rule.
+     */
+    private function classOf(array $plugin): string
+    {
+        return is_string($plugin['plugin'] ?? null) ? ltrim($plugin['plugin'], '\\') : '';
+    }
+
+    /**
+     * A negated condition beside a plain one, where either is enough (#488).
+     *
+     * "Path is /search **or** user agent is **not** Lightpanda" is true for every
+     * request that is not Lightpanda, on every path: the negated condition alone
+     * matches nearly everything, and the plain one beside it says the author meant
+     * something narrower. It comes from a common move: challenge rules run before
+     * block rules, so to let a block win you add the block's signal, negated, to the
+     * challenge rule. Done on a rule whose conditions are alternatives, it turns a
+     * path-scoped challenge into a site-wide one, and that happened on a production
+     * site with nothing to say so.
+     *
+     * Alternatives are a plugin's own `config:` list, which is first-match-wins (that
+     * is `match_type: any` in the Drupal and WordPress UIs), and any `type: OR` group,
+     * at any depth.
+     *
+     * Not reported:
+     * - a negated `exists`: "no user agent, OR a blank one, OR a scanner's" is the
+     *   deliberate idiom for a missing header;
+     * - a list of only negated conditions: with nothing narrower beside it, matching
+     *   everything but X is more likely what was meant ("any method but GET").
+     *
+     * A negation is a leading `!`, `negate: true`, the `not_equals` operator, or
+     * `#none` / `matches: none` on a list of values (on a single value the rule
+     * ignores it). Two of them cancel, as they do when the rule runs.
+     *
+     * A warning rather than an error: the rule does what it says, and sometimes that
+     * is what was meant.
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkNegationInOr(array $plugins): array
+    {
+        $findings = [];
+
+        foreach ($plugins as $plugin) {
+            $class = is_string($plugin['plugin'] ?? null) ? ltrim($plugin['plugin'], '\\') : '';
+            $rules = $plugin['config'] ?? null;
+            // Only plugins whose config is a rule list: one that resolves no variables
+            // -- IpAddress, whose config is bare addresses -- has no conditions to read.
+            if (!is_array($rules)) {
+                continue;
+            }
+
+            if ($rules === []) {
+                continue;
+            }
+
+            if (!array_is_list($rules)) {
+                continue;
+            }
+
+            if ($this->knownVariablesOf($class) === []) {
+                continue;
+            }
+
+            foreach ($this->negatedAlternatives($rules) as $negated) {
+                $findings[] = Diagnosis::warning(
+                    sprintf('Rule "%s" matches nearly every request: a negated condition is one of its alternatives', $this->nameOf($plugin)),
+                    sprintf(
+                        '%s is true for every request it does not describe, and its siblings are alternatives to it, '
+                        . 'so the rule matches all of those whatever the others say. To require both, put the '
+                        . 'conditions in a `type: AND` group (`match_type: all` in the Drupal and WordPress UIs).',
+                        implode(', ', array_map(
+                            static fn(mixed $rule): string => (string) json_encode($rule, JSON_UNESCAPED_SLASHES),
+                            $negated
+                        ))
+                    ),
+                    'configuration/conditional-logic.md#a-negated-condition-among-alternatives'
+                );
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * The negated conditions of each set of alternatives that also holds a plain one.
+     *
+     * @param array<array-key, mixed> $alternatives
+     *   Conditions any one of which is enough.
+     *
+     * @return array<int, array<int, mixed>>
+     *   One entry per offending set: its negated conditions, as written.
+     */
+    private function negatedAlternatives(array $alternatives): array
+    {
+        $offending = [];
+        $negated = [];
+        $plain = 0;
+
+        foreach ($alternatives as $alternative) {
+            if (is_array($alternative) && isset($alternative['type'], $alternative['rules']) && is_array($alternative['rules'])) {
+                // A group is a condition here, and a narrowing one.
+                ++$plain;
+
+                if (is_string($alternative['type']) && strtoupper($alternative['type']) === 'OR') {
+                    array_push($offending, ...$this->negatedAlternatives($alternative['rules']));
+                } else {
+                    foreach ($alternative['rules'] as $member) {
+                        if (is_array($member) && isset($member['type'], $member['rules']) && is_array($member['rules'])) {
+                            array_push($offending, ...$this->negatedAlternatives([$member]));
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            match ($this->negation($alternative)) {
+                true => $negated[] = $alternative,
+                false => ++$plain,
+                null => null,
+            };
+        }
+
+        if ($negated !== [] && $plain > 0) {
+            array_unshift($offending, $negated);
+        }
+
+        return $offending;
+    }
+
+    /**
+     * Whether a condition is negated, read the way `EvaluateTrait` reads it.
+     *
+     * @return bool|null
+     *   TRUE for a negation that is not a negated `exists`, FALSE for a plain
+     *   condition, NULL for a negated `exists` (the missing-header idiom) and for
+     *   anything that is not a condition at all.
+     */
+    private function negation(mixed $rule): ?bool
+    {
+        if (is_string($rule)) {
+            $expression = trim($rule);
+            $bang = str_starts_with($expression, '!');
+            $expression = $bang ? substr($expression, 1) : $expression;
+
+            $matches = null;
+            if (preg_match('/#(any|all|none|some)$/i', $expression, $mode) === 1) {
+                $matches = strtolower($mode[1]);
+                $expression = substr($expression, 0, -strlen($mode[0]));
+            }
+
+            // As `parseSimpleStringRule()` splits it: on the first `@`, then the first
+            // `:`. Without an `@` it is `equals`, or a `>=`-style comparison whose value
+            // has no `:` -- so no value here, and no list.
+            if (str_contains($expression, '@')) {
+                [$operator, $value] = array_pad(explode(':', explode('@', $expression, 2)[1], 2), 2, null);
+                $operator = trim((string) $operator);
+            } else {
+                $operator = 'equals';
+                $value = explode(':', $expression, 2)[1] ?? null;
+            }
+
+            // The value becomes a list -- the only thing a matches mode applies to --
+            // when it has a comma and the operator is one that splits on it.
+            $list = is_string($value) && str_contains($value, ',')
+                && in_array($operator, ['in', 'matches_any', 'equals', 'contains', 'starts_with', 'ends_with'], true);
+        } elseif (is_array($rule) && isset($rule['variable'], $rule['operator'])) {
+            $bang = !empty($rule['negate']);
+            $operator = is_string($rule['operator']) ? $rule['operator'] : '';
+            $matches = is_string($rule['matches'] ?? null) ? strtolower($rule['matches']) : null;
+            $list = is_array($rule['value'] ?? null);
+        } else {
+            return null;
+        }
+
+        // `none` negates only a list: on a single value `EvaluateTrait` ignores it.
+        // Parenthesised: `xor` binds more loosely than `=`.
+        $negated = ($bang xor $operator === 'not_equals' xor ($list && $matches === 'none'));
+
+        if ($negated && $operator === 'exists') {
+            return null;
+        }
+
+        return $negated;
+    }
+
+    /**
      * The rule variables a plugin class understands, without building one.
      *
      * `knownRuleVariables()` is an instance method, and the obvious way to reach
@@ -1133,6 +1612,72 @@ class ConfigLinter
         }
 
         return $findings;
+    }
+
+    /**
+     * Challenge rules answered by the math provider (#487).
+     *
+     * The math interstitial asks "What is A + B?" in the page, so anything that reads
+     * the page passes: it stops clients that do not parse HTML, and nothing else. That is
+     * true of the provider however it is built, which is why this is a lint finding and
+     * not a fix.
+     *
+     * Reported for each rule whose challenge the math provider would answer: the ones
+     * naming it in `metadata.challenge_provider`, and the ones that name nothing while
+     * `challenge.provider` is `math` or unset. Unset is the case that matters most,
+     * because `math` is the default and an operator who never chose it never read why
+     * they might not want it. One finding for all of them, since the advice is the same.
+     *
+     * A warning, not an error: on a rule meant only to slow the laziest crawlers, it is a
+     * reasonable choice. Not reported when nothing challenges, because then the provider
+     * is never asked.
+     *
+     * @param array<string, mixed> $config
+     *   The loaded configuration, for its `challenge:` section.
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkMathProvider(array $config, array $plugins): array
+    {
+        $challenge = is_array($config['challenge'] ?? null) ? $config['challenge'] : [];
+        $declared = $challenge['provider'] ?? null;
+        $default = is_string($declared) && $declared !== '' ? $declared : 'math';
+
+        $rules = [];
+        foreach ($plugins as $plugin) {
+            if (($plugin['response'] ?? 'block') !== 'challenge') {
+                continue;
+            }
+
+            $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+            $provider = $metadata['challenge_provider'] ?? null;
+            $provider = is_string($provider) && $provider !== '' ? $provider : $default;
+
+            if ($provider === 'math' || ltrim($provider, '\\') === MathChallengeProvider::class) {
+                $rules[] = '"' . $this->nameOf($plugin) . '"';
+            }
+        }
+
+        if ($rules === []) {
+            return [];
+        }
+
+        return [Diagnosis::warning(
+            sprintf(
+                'The math challenge only stops clients that do not read the page: %s',
+                implode(', ', $rules)
+            ),
+            'The question is in the page, so a script that reads it and adds two numbers passes. '
+            . ($declared === null || $declared === ''
+                ? '`math` is the provider when `challenge.provider` is not set. '
+                : '')
+            . 'Use `altcha` for a challenge that costs a bot real work with no third party involved: '
+            . 'set `challenge.provider: altcha`, or `metadata.challenge_provider: altcha` on the rule.',
+            'plugins/challenges.md#built-in-providers'
+        )];
     }
 
     /**
