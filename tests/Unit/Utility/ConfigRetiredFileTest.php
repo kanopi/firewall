@@ -12,8 +12,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 /**
  * A retired file still loads, as nothing, and says so (#500).
  *
- * A shipped preset cannot be deleted: an include naming a missing file discards the whole
- * including file, rules, storage and `require_config` with it.
+ * A shipped preset cannot be deleted: an include naming a missing file is a load error, and
+ * with `require_config` the firewall refuses to start.
  */
 class ConfigRetiredFileTest extends AbstractTestCase
 {

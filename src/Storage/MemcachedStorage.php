@@ -381,7 +381,10 @@ class MemcachedStorage extends AbstractStorageBase implements QueryableStorageIn
             return true;
         }
 
-        if ($this->memcached->getResultCode() === Memcached::RES_NOTSTORED) {
+        // The text protocol answers an `add` on an existing key NOT_STORED. The
+        // binary one, which SASL turns on, answers KEY_EEXISTS, and libmemcached
+        // reports that as DATA_EXISTS. Both mean somebody else got there first.
+        if (in_array($this->memcached->getResultCode(), [Memcached::RES_NOTSTORED, Memcached::RES_DATA_EXISTS], true)) {
             return false;
         }
 

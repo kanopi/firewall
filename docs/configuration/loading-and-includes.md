@@ -258,6 +258,13 @@ normally, since plugin rule files are sequences.
 A bad *include* costs only that include. The file that included it still loads, so one
 stray `.txt` caught by a `configs:` glob does not take the ruleset with it.
 
+So does a **missing** one. An include naming a file that is not there is a load error naming
+that file, and the rest of the including file (its rules, its storage, its
+`require_config`) still loads. Before 2.39.0 it failed the including file instead, so a site
+with `require_config: true` beside the include started on the defaults rather than refusing.
+A glob that matches nothing, such as `sites/*.yml` before the first site exists, is not an
+error and says nothing.
+
 **Example**
 
 ```yaml
@@ -293,7 +300,8 @@ retired: "Replaced by new-preset.yml. Remove the include."
 ```
 
 The library retires a shipped preset this way rather than deleting it, because an include
-naming a file that does not exist fails the file that includes it. The warning appears in
+naming a file that does not exist is a load error, and with `require_config: true` the
+firewall would refuse to start after one `composer update`. The warning appears in
 the log at startup, in `firewall-doctor` and in `firewall-check --lint`, and, like any load
 warning, keeps the configuration out of the [compiled cache](#the-compiled-configuration-cache)
 until the include is removed.
