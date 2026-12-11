@@ -144,6 +144,10 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
+        foreach ($this->checkNegationInOr($plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
         foreach ($this->checkLiteralWildcards($plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
@@ -855,6 +859,189 @@ class ConfigLinter
     private function classOf(array $plugin): string
     {
         return is_string($plugin['plugin'] ?? null) ? ltrim($plugin['plugin'], '\\') : '';
+    }
+
+    /**
+     * A negated condition beside a plain one, where either is enough (#488).
+     *
+     * "Path is /search **or** user agent is **not** Lightpanda" is true for every
+     * request that is not Lightpanda, on every path: the negated condition alone
+     * matches nearly everything, and the plain one beside it says the author meant
+     * something narrower. It comes from a common move: challenge rules run before
+     * block rules, so to let a block win you add the block's signal, negated, to the
+     * challenge rule. Done on a rule whose conditions are alternatives, it turns a
+     * path-scoped challenge into a site-wide one, and that happened on a production
+     * site with nothing to say so.
+     *
+     * Alternatives are a plugin's own `config:` list, which is first-match-wins (that
+     * is `match_type: any` in the Drupal and WordPress UIs), and any `type: OR` group,
+     * at any depth.
+     *
+     * Not reported:
+     * - a negated `exists`: "no user agent, OR a blank one, OR a scanner's" is the
+     *   deliberate idiom for a missing header;
+     * - a list of only negated conditions: with nothing narrower beside it, matching
+     *   everything but X is more likely what was meant ("any method but GET").
+     *
+     * A negation is a leading `!`, `negate: true`, the `not_equals` operator, or
+     * `#none` / `matches: none` on a list of values (on a single value the rule
+     * ignores it). Two of them cancel, as they do when the rule runs.
+     *
+     * A warning rather than an error: the rule does what it says, and sometimes that
+     * is what was meant.
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkNegationInOr(array $plugins): array
+    {
+        $findings = [];
+
+        foreach ($plugins as $plugin) {
+            $class = is_string($plugin['plugin'] ?? null) ? ltrim($plugin['plugin'], '\\') : '';
+            $rules = $plugin['config'] ?? null;
+            // Only plugins whose config is a rule list: one that resolves no variables
+            // -- IpAddress, whose config is bare addresses -- has no conditions to read.
+            if (!is_array($rules)) {
+                continue;
+            }
+
+            if ($rules === []) {
+                continue;
+            }
+
+            if (!array_is_list($rules)) {
+                continue;
+            }
+
+            if ($this->knownVariablesOf($class) === []) {
+                continue;
+            }
+
+            foreach ($this->negatedAlternatives($rules) as $negated) {
+                $findings[] = Diagnosis::warning(
+                    sprintf('Rule "%s" matches nearly every request: a negated condition is one of its alternatives', $this->nameOf($plugin)),
+                    sprintf(
+                        '%s is true for every request it does not describe, and its siblings are alternatives to it, '
+                        . 'so the rule matches all of those whatever the others say. To require both, put the '
+                        . 'conditions in a `type: AND` group (`match_type: all` in the Drupal and WordPress UIs).',
+                        implode(', ', array_map(
+                            static fn(mixed $rule): string => (string) json_encode($rule, JSON_UNESCAPED_SLASHES),
+                            $negated
+                        ))
+                    ),
+                    'configuration/conditional-logic.md#a-negated-condition-among-alternatives'
+                );
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * The negated conditions of each set of alternatives that also holds a plain one.
+     *
+     * @param array<array-key, mixed> $alternatives
+     *   Conditions any one of which is enough.
+     *
+     * @return array<int, array<int, mixed>>
+     *   One entry per offending set: its negated conditions, as written.
+     */
+    private function negatedAlternatives(array $alternatives): array
+    {
+        $offending = [];
+        $negated = [];
+        $plain = 0;
+
+        foreach ($alternatives as $alternative) {
+            if (is_array($alternative) && isset($alternative['type'], $alternative['rules']) && is_array($alternative['rules'])) {
+                // A group is a condition here, and a narrowing one.
+                ++$plain;
+
+                if (is_string($alternative['type']) && strtoupper($alternative['type']) === 'OR') {
+                    array_push($offending, ...$this->negatedAlternatives($alternative['rules']));
+                } else {
+                    foreach ($alternative['rules'] as $member) {
+                        if (is_array($member) && isset($member['type'], $member['rules']) && is_array($member['rules'])) {
+                            array_push($offending, ...$this->negatedAlternatives([$member]));
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            match ($this->negation($alternative)) {
+                true => $negated[] = $alternative,
+                false => ++$plain,
+                null => null,
+            };
+        }
+
+        if ($negated !== [] && $plain > 0) {
+            array_unshift($offending, $negated);
+        }
+
+        return $offending;
+    }
+
+    /**
+     * Whether a condition is negated, read the way `EvaluateTrait` reads it.
+     *
+     * @return bool|null
+     *   TRUE for a negation that is not a negated `exists`, FALSE for a plain
+     *   condition, NULL for a negated `exists` (the missing-header idiom) and for
+     *   anything that is not a condition at all.
+     */
+    private function negation(mixed $rule): ?bool
+    {
+        if (is_string($rule)) {
+            $expression = trim($rule);
+            $bang = str_starts_with($expression, '!');
+            $expression = $bang ? substr($expression, 1) : $expression;
+
+            $matches = null;
+            if (preg_match('/#(any|all|none|some)$/i', $expression, $mode) === 1) {
+                $matches = strtolower($mode[1]);
+                $expression = substr($expression, 0, -strlen($mode[0]));
+            }
+
+            // As `parseSimpleStringRule()` splits it: on the first `@`, then the first
+            // `:`. Without an `@` it is `equals`, or a `>=`-style comparison whose value
+            // has no `:` -- so no value here, and no list.
+            if (str_contains($expression, '@')) {
+                [$operator, $value] = array_pad(explode(':', explode('@', $expression, 2)[1], 2), 2, null);
+                $operator = trim((string) $operator);
+            } else {
+                $operator = 'equals';
+                $value = explode(':', $expression, 2)[1] ?? null;
+            }
+
+            // The value becomes a list -- the only thing a matches mode applies to --
+            // when it has a comma and the operator is one that splits on it.
+            $list = is_string($value) && str_contains($value, ',')
+                && in_array($operator, ['in', 'matches_any', 'equals', 'contains', 'starts_with', 'ends_with'], true);
+        } elseif (is_array($rule) && isset($rule['variable'], $rule['operator'])) {
+            $bang = !empty($rule['negate']);
+            $operator = is_string($rule['operator']) ? $rule['operator'] : '';
+            $matches = is_string($rule['matches'] ?? null) ? strtolower($rule['matches']) : null;
+            $list = is_array($rule['value'] ?? null);
+        } else {
+            return null;
+        }
+
+        // `none` negates only a list: on a single value `EvaluateTrait` ignores it.
+        // Parenthesised: `xor` binds more loosely than `=`.
+        $negated = ($bang xor $operator === 'not_equals' xor ($list && $matches === 'none'));
+
+        if ($negated && $operator === 'exists') {
+            return null;
+        }
+
+        return $negated;
     }
 
     /**

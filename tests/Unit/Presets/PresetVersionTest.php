@@ -43,7 +43,7 @@ class PresetVersionTest extends TestCase
     /**
      * Presets that ship and are deliberately not versioned.
      *
-     * `config`, `logging-pantheon` and `storage-pantheon` configure infrastructure rather
+     * `config`, `challenge-pantheon`, `logging-pantheon` and `storage-pantheon` configure infrastructure rather
      * than enforcement: changing them cannot change which traffic is affected. The
      * `example-*` files are documentation and are not meant to be included in a real
      * configuration.
@@ -51,6 +51,7 @@ class PresetVersionTest extends TestCase
      * @var array<int, string>
      */
     private const NOT_VERSIONED = [
+        'challenge-pantheon.yml',
         'config.yml',
         'logging-pantheon.yml',
         'storage-pantheon.yml',

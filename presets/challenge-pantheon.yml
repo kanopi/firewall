@@ -1,0 +1,38 @@
+# Challenge settings for Pantheon-hosted sites.
+#
+# Adds no rules. It makes the challenge rules you already have work on Pantheon,
+# alongside storage-pantheon.yml and logging-pantheon.yml:
+#
+#   configs:
+#     - "{presets_dir}/storage-pantheon.yml"
+#     - "{presets_dir}/logging-pantheon.yml"
+#     - "{presets_dir}/challenge-pantheon.yml"
+#
+# Still set `challenge.secret` yourself, from the environment. It is per site, so
+# it does not belong in a shared preset.
+#
+# THE COOKIE NAME
+#   Pantheon's Global CDN strips every cookie whose name does not start with
+#   `STYXKEY_` (or one of a few session prefixes) before the request reaches PHP.
+#   With the default name, `fw_challenge_pass`, the pass a visitor earns never
+#   comes back: they solve the challenge and are challenged again on the next
+#   request, forever. `firewall-doctor` reports a pass cookie without the prefix
+#   when PANTHEON_ENVIRONMENT is set.
+#
+# THE PROVIDER
+#   `altcha`: the visitor does nothing, the browser pays a proof of work, and a
+#   solution works once. Not `math`, the default, which asks its question in the
+#   page, so a script that reads the page passes it.
+#
+# THE CACHE
+#   Only requests that miss the CDN cache reach PHP, so only they can be
+#   challenged. A challenge rule on pages the CDN serves from cache does nothing
+#   for those hits. Put challenge rules on what misses it anyway: search, query
+#   strings, POSTs, logged-in paths. The interstitial itself is sent uncacheable.
+#
+# Safe to include off Pantheon: the cookie name works anywhere, and nothing here
+# reads Pantheon's environment.
+
+challenge:
+  provider: altcha
+  cookie_name: STYXKEY_fw_challenge_pass
