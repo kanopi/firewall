@@ -116,7 +116,7 @@ changes this.
 To let the block win, take its requests out of the challenge: add the block's condition,
 negated, to the challenge rule, **in a `type: AND` group**. On a plain list, the negation is
 an alternative and widens the challenge to the whole site instead (see
-[A negated condition among alternatives](../configuration/conditional-logic.md#a-negated-condition-among-alternatives)).
+[Grouped Format](../configuration/conditional-logic.md#3-grouped-format)).
 
 ```yaml
   response: challenge
