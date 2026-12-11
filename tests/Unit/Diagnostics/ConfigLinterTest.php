@@ -1371,6 +1371,23 @@ class ConfigLinterTest extends AbstractTestCase
                 ['path:/search', 'header.user-agent@contains:Lightpanda'],
                 [],
             ],
+            // `none` applies only to a list of values; on one value the rule ignores it.
+            '#none on a single value is not a negation' => [
+                ['path:/search', 'header.user-agent@contains:Lightpanda#none'],
+                [],
+            ],
+            '#none on a comma under an operator that does not split is not a negation' => [
+                ['path:/search', 'path@regex:^/a{1,2}$#none'],
+                [],
+            ],
+            '#none on an equals shorthand with a list is a negation' => [
+                ['path:/search', 'method:GET,HEAD#none'],
+                ['"method:GET,HEAD#none"'],
+            ],
+            'a structured matches: none on a single value is not a negation' => [
+                ['path:/search', ['variable' => 'header.user-agent', 'operator' => 'contains', 'value' => 'Lightpanda', 'matches' => 'none']],
+                [],
+            ],
         ];
     }
 

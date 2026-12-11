@@ -757,7 +757,8 @@ class ConfigLinter
      *   everything but X is more likely what was meant ("any method but GET").
      *
      * A negation is a leading `!`, `negate: true`, the `not_equals` operator, or
-     * `#none` / `matches: none`. Two of them cancel, as they do when the rule runs.
+     * `#none` / `matches: none` on a list of values (on a single value the rule
+     * ignores it). Two of them cancel, as they do when the rule runs.
      *
      * A warning rather than an error: the rule does what it says, and sometimes that
      * is what was meant.
@@ -875,22 +876,39 @@ class ConfigLinter
             $bang = str_starts_with($expression, '!');
             $expression = $bang ? substr($expression, 1) : $expression;
 
-            $matches = preg_match('/#(any|all|none|some)$/i', $expression, $mode) === 1 ? strtolower($mode[1]) : null;
+            $matches = null;
+            if (preg_match('/#(any|all|none|some)$/i', $expression, $mode) === 1) {
+                $matches = strtolower($mode[1]);
+                $expression = substr($expression, 0, -strlen($mode[0]));
+            }
 
-            // As `parseSimpleStringRule()` splits it: on the first `@`, then the first `:`.
-            $operator = str_contains($expression, '@')
-                ? trim(explode(':', explode('@', $expression, 2)[1], 2)[0])
-                : 'equals';
+            // As `parseSimpleStringRule()` splits it: on the first `@`, then the first
+            // `:`. Without an `@` it is `equals`, or a `>=`-style comparison whose value
+            // has no `:` -- so no value here, and no list.
+            if (str_contains($expression, '@')) {
+                [$operator, $value] = array_pad(explode(':', explode('@', $expression, 2)[1], 2), 2, null);
+                $operator = trim((string) $operator);
+            } else {
+                $operator = 'equals';
+                $value = explode(':', $expression, 2)[1] ?? null;
+            }
+
+            // The value becomes a list -- the only thing a matches mode applies to --
+            // when it has a comma and the operator is one that splits on it.
+            $list = is_string($value) && str_contains($value, ',')
+                && in_array($operator, ['in', 'matches_any', 'equals', 'contains', 'starts_with', 'ends_with'], true);
         } elseif (is_array($rule) && isset($rule['variable'], $rule['operator'])) {
             $bang = !empty($rule['negate']);
             $operator = is_string($rule['operator']) ? $rule['operator'] : '';
             $matches = is_string($rule['matches'] ?? null) ? strtolower($rule['matches']) : null;
+            $list = is_array($rule['value'] ?? null);
         } else {
             return null;
         }
 
+        // `none` negates only a list: on a single value `EvaluateTrait` ignores it.
         // Parenthesised: `xor` binds more loosely than `=`.
-        $negated = ($bang xor $operator === 'not_equals' xor $matches === 'none');
+        $negated = ($bang xor $operator === 'not_equals' xor ($list && $matches === 'none'));
 
         if ($negated && $operator === 'exists') {
             return null;
