@@ -282,6 +282,28 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * A config that loaded with a warning, such as a retired preset, is a warning (#500).
+     */
+    public function testAConfigThatLoadedWithAWarningIsAWarning(): void
+    {
+        $file = sys_get_temp_dir() . '/fw-lint-retired-' . uniqid() . '.yml';
+        file_put_contents($file, "retired: 'Use the other one.'\n");
+
+        try {
+            $findings = (new ConfigLinter([$file]))->run();
+        } finally {
+            @unlink($file);
+        }
+
+        $warnings = array_values(array_filter(
+            $findings,
+            static fn(Diagnosis $d): bool => $d->status === Diagnosis::WARNING && str_contains($d->title, 'loaded with a warning')
+        ));
+        $this->assertCount(1, $warnings);
+        $this->assertStringContainsString('Use the other one.', (string) $warnings[0]->detail);
+    }
+
+    /**
      * Junk among the plugins is stepped over.
      */
     public function testMalformedEntriesAreSkipped(): void

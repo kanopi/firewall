@@ -97,6 +97,16 @@ class ConfigLinter
             );
         }
 
+        // A retired preset, among others, is a warning rather than an error: it
+        // loads, as nothing, and says what to do instead (#500).
+        foreach (Config::getLoadWarnings() as $warning) {
+            $findings[] = Diagnosis::warning(
+                'Config loaded with a warning: ' . $warning['file'],
+                $warning['message'],
+                'configuration/loading-and-includes.md'
+            );
+        }
+
         // Before the rules, and whether or not there are any: a storage or a
         // logger can name a connection as well. Checked without building one --
         // a lint should not open connections (#395).

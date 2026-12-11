@@ -1188,6 +1188,13 @@ class Config
     {
         self::$loadErrors = [];
         self::$loadWarnings = [];
+
+        // And whatever ConfigLoader is still holding. It buffers until a load
+        // through here drains it, so a direct `ConfigLoader::load()` -- whose
+        // caller never drains -- would otherwise hand its errors to the next
+        // `Config::load()`, attributed to a file that has nothing wrong with it.
+        ConfigLoader::takeLoadErrors();
+        ConfigLoader::takeLoadWarnings();
     }
 
     /**

@@ -221,10 +221,10 @@ final class ConfigLoader
     /**
      * A retired file still loads, as nothing, and says so (#500).
      *
-     * A shipped preset cannot simply be deleted. An include naming a missing file fails the
-     * *including* file, and that discards the whole of it: the site's own rules, its storage,
-     * and its `require_config`, which would otherwise have refused to start. One
-     * `composer update` would leave the firewall on its defaults. So a retired preset ships
+     * A shipped preset cannot simply be deleted. An include naming a missing file is a load
+     * error: with `require_config: true` the firewall refuses to start, so one
+     * `composer update` would take a site down for a preset it may not even need any more.
+     * So a retired preset ships
      * as `retired: "<why, and what to do>"`, and every load of it is a warning, in the log
      * at startup, in `firewall-doctor` and in the linter.
      *
@@ -443,7 +443,7 @@ final class ConfigLoader
                 }
 
                 $norm = TokenSubstitute::normalizeInclude($include, $baseDir);
-                $matches = \glob($norm) ?: [$norm];
+                $matches = self::includeMatches($norm, $origin);
                 \sort($matches, \SORT_STRING);
 
                 foreach ($matches as $match) {
@@ -467,6 +467,55 @@ final class ConfigLoader
         // 4) Log files are only a path for the handlers that take one, so they
         // cannot be expressed as a plain key pattern (#143).
         return self::resolveLoggerPaths($data, $baseDir);
+    }
+
+    /**
+     * The files one `configs:` entry names.
+     *
+     * A missing include costs only that include, as a bad one does. It used to throw, which
+     * failed the *including* file: its own rules, its storage and its `require_config` were
+     * discarded with it, and the firewall started on whatever was left, usually nothing. A
+     * site with `require_config: true` beside the include got no refusal either, because
+     * that setting was in the file being discarded.
+     *
+     * A glob matching nothing is not a mistake (`sites/*.yml` with no sites yet) and is
+     * silent. A literal path that is not there is a load error, so `require_config` still
+     * refuses to start on it.
+     *
+     * @param string $norm
+     *   The entry, tokens substituted and resolved against the including file's directory.
+     * @param string $origin
+     *   The including file.
+     *
+     * @return array<int, string>
+     *   The paths to load.
+     */
+    private static function includeMatches(string $norm, string $origin): array
+    {
+        $matches = \glob($norm);
+
+        if (\is_array($matches) && $matches !== []) {
+            return $matches;
+        }
+
+        // `glob()` does not find a literal name that itself holds `[`, nor a path behind a
+        // stream wrapper, so anything that exists is loaded as written.
+        if (\file_exists($norm)) {
+            return [$norm];
+        }
+
+        if (\strpbrk($norm, '*?[') === false) {
+            self::$loadErrors[] = [
+                'file' => $norm,
+                'message' => sprintf(
+                    'Config not found: %s. Included from %s; the include is skipped and the rest of that file still loads.',
+                    $norm,
+                    $origin
+                ),
+            ];
+        }
+
+        return [];
     }
 
     /**

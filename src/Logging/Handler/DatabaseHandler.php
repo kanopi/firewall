@@ -115,8 +115,11 @@ class DatabaseHandler extends AbstractProcessingHandler
      * A table created before 2.39.0 has no `outcome` until `bin/firewall-migrate`
      * adds it, and a firewall that stopped logging until then would be worse
      * than one that logs the outcome into `context` instead. The first insert
-     * that names the column finds out; this keeps every later one from asking
-     * again (#490).
+     * that names the column finds out; this keeps every later one in the same
+     * process from asking again (#490). That is one PHP process: under PHP-FPM
+     * or mod_php statics last one request, so until the migration runs each
+     * request that logs a verdict pays one failed insert and one warning. The
+     * warning is the point -- it says to run `bin/firewall-migrate`.
      *
      * @var array<string, bool>
      */

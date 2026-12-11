@@ -5,8 +5,9 @@
 # attack, so logging slowed and hung the requests the firewall was protecting. Off
 # Pantheon it stopped the firewall from starting.
 #
-# It is kept, empty, only so an existing include keeps loading: a missing include
-# discards the whole file that names it, rules and all. Every load reports a warning.
+# It is kept, empty, only so an existing include keeps loading: a missing include is a
+# load error, which require_config turns into a refusal to start. Every load reports a
+# warning.
 #
 # Remove the include. To keep a record, log to the database instead, at Warning, through
 # the connection storage-pantheon.yml already opens. See docs/configuration/logging.md,

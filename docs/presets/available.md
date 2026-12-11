@@ -306,7 +306,7 @@ Tables are created automatically on first connection, using the `DatabaseStorage
 
 It wrote every firewall event to `/files/private/firewall.log`. On Pantheon `/files` is a network filesystem, and the writes were synchronous, at `INFO`, and heaviest during an attack, so logging slowed and hung the requests the firewall was protecting. Off Pantheon it stopped the firewall from starting.
 
-The file still ships, empty, because deleting it would be worse: an include naming a missing file fails the file that includes it, and that discards the site's own rules with it. Every load of it now reports a warning, in the log at startup, in `firewall-doctor` and in the linter:
+The file still ships, empty, because deleting it would be worse: an include naming a missing file is a load error, and a site with `require_config: true` would refuse to start after one `composer update`. Every load of it now reports a warning, in the log at startup, in `firewall-doctor` and in the linter:
 
 ```
 This file is retired and no longer configures anything. logging-pantheon.yml wrote to

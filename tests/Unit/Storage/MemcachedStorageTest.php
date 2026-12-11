@@ -1226,6 +1226,18 @@ final class MemcachedStorageTest extends AbstractTestCase
     }
 
     /**
+     * Over the binary protocol, which SASL turns on, an add on an existing key comes back
+     * as DATA_EXISTS rather than NOTSTORED. It is still "already there", and not an error.
+     */
+    public function testAnAddTheBinaryProtocolRefusesIsAlreadyThere(): void
+    {
+        $this->memcached->failNext('add', Memcached::RES_DATA_EXISTS);
+
+        $this->assertFalse($this->storage()->add('k', ['n' => 1], 60));
+        $this->assertFalse($this->logged()->hasErrorContaining('Failed to add to Memcached storage'));
+    }
+
+    /**
      * A failed add is "unknown", not "already there", and is reported.
      */
     public function testAFailedAddIsUnknown(): void
