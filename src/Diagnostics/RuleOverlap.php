@@ -60,6 +60,23 @@ final class RuleOverlap
     private const STRING = ['equals', 'contains', 'starts_with', 'ends_with', 'regex'];
 
     /**
+     * Headers that can decide the client address, behind a trusted proxy.
+     *
+     * A condition on one of these is not independent of an address list, so an
+     * alternative that tests one is not counted as matching beside it.
+     */
+    private const ADDRESS_HEADERS = [
+        'header.x-forwarded-for',
+        'header.forwarded',
+        'header.x-real-ip',
+        'header.client-ip',
+        'header.x-client-ip',
+        'header.true-client-ip',
+        'header.cf-connecting-ip',
+        'header.fastly-client-ip',
+    ];
+
+    /**
      * Whether there is provably a request both rule lists match.
      *
      * @param string $classA
@@ -90,6 +107,177 @@ final class RuleOverlap
         }
 
         return false;
+    }
+
+    /**
+     * Whether there is provably a client address both `IpAddress` lists match (#503).
+     *
+     * Each entry is read the way `IpAddress` reads it: one with a `-` is an IPv4
+     * range, one with a `/` a CIDR block, anything else one address compared as a
+     * string. Each is an interval of packed addresses, and two lists overlap when
+     * an interval of one meets an interval of the other in the same family. An
+     * entry the plugin would never match -- a malformed address, a prefix out of
+     * range, an IPv6 range -- contributes nothing.
+     *
+     * @param array<int, mixed> $addressesA
+     *   One rule's `config:`.
+     * @param array<int, mixed> $addressesB
+     *   The other's.
+     */
+    public static function canBothMatchAddresses(array $addressesA, array $addressesB): bool
+    {
+        foreach (self::intervals($addressesA) as $a) {
+            foreach (self::intervals($addressesB) as $b) {
+                if (self::meet($a, $b)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether an address list and a rule list can provably match one request.
+     *
+     * The address list must match some address, and the rule list must have an
+     * alternative that tests only what the request carries independently of its
+     * address: the path, the method, a header other than the forwarding ones. A
+     * plugin's own variable -- a country, an ASN, a verified bot -- is derived
+     * from the address, so an alternative testing one is not counted.
+     *
+     * @param array<int, mixed> $addresses
+     *   An `IpAddress` rule's `config:`.
+     * @param string $class
+     *   The other rule's plugin class.
+     * @param array<int, mixed> $rules
+     *   Its rule list.
+     */
+    public static function canMatchBesideAddresses(array $addresses, string $class, array $rules): bool
+    {
+        if (self::intervals($addresses) === []) {
+            return false;
+        }
+
+        $alternatives = (new self())->alternatives($rules, $class);
+
+        foreach ($alternatives ?? [] as $conditions) {
+            $independent = array_filter(
+                $conditions,
+                static fn(array $condition): bool => !str_contains((string) $condition['variable'], '::')
+                    && !in_array($condition['variable'], self::ADDRESS_HEADERS, true)
+            );
+
+            if (count($independent) === count($conditions)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Address entries as intervals the plugin can match.
+     *
+     * @param array<int, mixed> $addresses
+     *   Entries.
+     *
+     * @return array<int, array{0: string, 1: string, 2: ?string}>
+     *   Low and high packed address, and for a single address, the entry as
+     *   written: the plugin compares those as strings.
+     */
+    private static function intervals(array $addresses): array
+    {
+        $intervals = [];
+
+        foreach ($addresses as $address) {
+            if (!is_string($address)) {
+                continue;
+            }
+
+            $interval = match (true) {
+                str_contains($address, '-') => self::range($address),
+                str_contains($address, '/') => self::block($address),
+                default => ($packed = @inet_pton($address)) === false ? null : [$packed, $packed, $address],
+            };
+
+            if ($interval !== null) {
+                $intervals[] = $interval;
+            }
+        }
+
+        return $intervals;
+    }
+
+    /**
+     * An IPv4 `start-end` range, as `IpAddress::inRange()` reads it.
+     *
+     * @return array{0: string, 1: string, 2: null}|null
+     *   NULL when it can match nothing.
+     */
+    private static function range(string $entry): ?array
+    {
+        $parts = explode('-', $entry);
+        $start = ip2long(trim($parts[0]));
+        $end = ip2long(trim($parts[1]));
+
+        if ($start === false || $end === false || $start > $end) {
+            return null;
+        }
+
+        return [pack('N', $start), pack('N', $end), null];
+    }
+
+    /**
+     * A CIDR block, as `IpAddress::isInBlock()` reads it.
+     *
+     * @return array{0: string, 1: string, 2: null}|null
+     *   NULL when it can match nothing.
+     */
+    private static function block(string $entry): ?array
+    {
+        [$subnet, $prefix] = explode('/', $entry, 2);
+        $packed = @inet_pton($subnet);
+
+        if ($packed === false || !ctype_digit($prefix) || (int) $prefix > strlen($packed) * 8) {
+            return null;
+        }
+
+        $low = '';
+        $high = '';
+        $bits = (int) $prefix;
+
+        foreach (str_split($packed) as $byte) {
+            $keep = max(0, min(8, $bits));
+            $mask = (0xFF << (8 - $keep)) & 0xFF;
+            $low .= chr(ord($byte) & $mask);
+            $high .= chr((ord($byte) & $mask) | (~$mask & 0xFF));
+            $bits -= 8;
+        }
+
+        return [$low, $high, null];
+    }
+
+    /**
+     * Whether two intervals share an address the plugin would match for both.
+     *
+     * @param array{0: string, 1: string, 2: ?string} $a
+     *   An interval.
+     * @param array{0: string, 1: string, 2: ?string} $b
+     *   An interval.
+     */
+    private static function meet(array $a, array $b): bool
+    {
+        if (strlen($a[0]) !== strlen($b[0])) {
+            return false;
+        }
+
+        // Two single addresses are compared as written, as `in_array()` compares them.
+        if ($a[2] !== null && $b[2] !== null) {
+            return $a[2] === $b[2];
+        }
+
+        return strcmp($a[0], $b[1]) <= 0 && strcmp($b[0], $a[1]) <= 0;
     }
 
     /**
