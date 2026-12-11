@@ -1291,6 +1291,140 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * Rule lists, and whether a negation among alternatives is reported (#488).
+     *
+     * @return array<string, array{0: array<int, mixed>, 1: array<int, string>}>
+     *   The rule list, and the negated conditions each finding must name, one
+     *   string per finding; empty when there must be no finding.
+     */
+    public static function negationInOrProvider(): array
+    {
+        $ua = '"!header.user-agent@contains:Lightpanda"';
+
+        return [
+            'the production case: a path, or not Lightpanda' => [
+                ['path@starts_with:/search', '!header.user-agent@contains:Lightpanda'],
+                [$ua],
+            ],
+            'inside a type: OR group' => [
+                [['type' => 'OR', 'rules' => ['path@starts_with:/search', '!header.user-agent@contains:Lightpanda']]],
+                [$ua],
+            ],
+            'a lowercase or' => [
+                [['type' => 'or', 'rules' => ['path@starts_with:/search', '!header.user-agent@contains:Lightpanda']]],
+                [$ua],
+            ],
+            'an OR inside an AND inside an AND' => [
+                [['type' => 'AND', 'rules' => [
+                    'method:POST',
+                    ['type' => 'AND', 'rules' => [
+                        ['type' => 'OR', 'rules' => ['path:/login', '!header.user-agent@contains:Lightpanda']],
+                    ]],
+                ]]],
+                [$ua],
+            ],
+            'a group is a narrowing sibling' => [
+                [['type' => 'AND', 'rules' => ['method:POST', 'path:/login']], '!header.user-agent@contains:Lightpanda'],
+                [$ua],
+            ],
+            'not_equals is a negation' => [
+                ['path:/search', 'method@not_equals:GET'],
+                ['"method@not_equals:GET"'],
+            ],
+            '#none is a negation' => [
+                ['path:/search', 'header.user-agent@contains:Lightpanda,HeadlessChrome#none'],
+                ['"header.user-agent@contains:Lightpanda,HeadlessChrome#none"'],
+            ],
+            'a structured negation' => [
+                ['path:/search', ['variable' => 'header.user-agent', 'operator' => 'contains', 'value' => 'Lightpanda', 'negate' => true]],
+                ['{"variable":"header.user-agent","operator":"contains","value":"Lightpanda","negate":true}'],
+            ],
+            'a structured matches: none' => [
+                ['path:/search', ['variable' => 'method', 'operator' => 'in', 'value' => ['GET'], 'matches' => 'none']],
+                ['{"variable":"method","operator":"in","value":["GET"],"matches":"none"}'],
+            ],
+            'beside a numeric comparison' => [
+                ['query_count.f > 10', '!path@starts_with:/search'],
+                ['"!path@starts_with:/search"'],
+            ],
+            'every negation is named in one finding' => [
+                ['path:/search', '!header.user-agent@contains:Lightpanda', '!method:GET'],
+                [$ua . ', "!method:GET"'],
+            ],
+            'an AND group is not alternatives' => [
+                [['type' => 'AND', 'rules' => ['path@starts_with:/search', '!header.user-agent@contains:Lightpanda']]],
+                [],
+            ],
+            'only negations' => [
+                ['!method:GET', '!method:HEAD'],
+                [],
+            ],
+            'the missing-header idiom' => [
+                ['!header.user-agent@exists', 'header.user-agent:', 'header.user-agent@contains:sqlmap'],
+                [],
+            ],
+            'two negations cancel' => [
+                ['path:/search', '!method@not_equals:POST'],
+                [],
+            ],
+            'only plain conditions' => [
+                ['path:/search', 'header.user-agent@contains:Lightpanda'],
+                [],
+            ],
+        ];
+    }
+
+    /**
+     * @param array<int, mixed> $rules
+     * @param array<int, string> $named
+     */
+    #[DataProvider('negationInOrProvider')]
+    public function testANegationAmongAlternativesIsReported(array $rules, array $named): void
+    {
+        $findings = array_values(array_filter(
+            $this->lint([
+                'global' => ['mode' => 'block'],
+                'plugins' => [[
+                    'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                    'response' => 'block',
+                    'enable' => true,
+                    'metadata' => ['name' => 'search'],
+                    'config' => $rules,
+                ]],
+            ]),
+            static fn(Diagnosis $d): bool => str_contains($d->title, 'a negated condition is one of its alternatives')
+        ));
+
+        $this->assertCount(count($named), $findings);
+
+        foreach ($findings as $index => $finding) {
+            $this->assertSame(Diagnosis::WARNING, $finding->status);
+            $this->assertStringStartsWith('Rule "search" matches nearly every request', $finding->title);
+            $this->assertStringStartsWith($named[$index] . ' is true for every request', (string) $finding->detail);
+            $this->assertStringContainsString('type: AND', (string) $finding->detail);
+        }
+    }
+
+    /**
+     * A plugin whose config is not a rule list is not read as one.
+     */
+    public function testAPluginWithoutRuleVariablesIsNotRead(): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'plugins' => [[
+                'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class,
+                'response' => 'block',
+                'enable' => true,
+                'metadata' => ['name' => 'addresses'],
+                'config' => ['203.0.113.0/24', '!198.51.100.1'],
+            ]],
+        ]);
+
+        $this->assertNull($this->findingFor($findings, 'a negated condition is one of its alternatives'));
+    }
+
+    /**
      * @param array<int, Diagnosis> $findings
      */
     private function findingFor(array $findings, string $needle): ?string
