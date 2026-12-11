@@ -284,7 +284,7 @@ Two consequences worth knowing:
 - **A cached interstitial breaks this for everyone.** A cache that serves one copy of the interstitial gives every visitor to that URL the same challenge. The first to solve it spends it, and everyone after is refused and sent back to the same cached page. The firewall sends `Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0`, with `Pragma`, `Expires`, `Surrogate-Control` and `CDN-Cache-Control`, on every response it writes, because some CDNs (Pantheon's Global CDN among them) cache a response marked only `no-store`. If a spent solution comes back from a *different* client, the firewall logs a `warning` saying the challenge page is probably being cached. In `mode: exception`, send `Kanopi\Firewall\Utility\NoStore::HEADERS` yourself; see [Error Handling](../reference/error-handling.md).
 - **One submission at a time.** The interstitial ignores Continue while a submission is in flight, so a double click can't post the same solution twice.
 
-`math` deliberately does **not** implement it: its signed state is `answer|expiry`, and with only nine possible answers two visitors served in the same second routinely share one, so treating that value as single-use would reject legitimate solvers.
+`math` deliberately does **not** implement it: its state is an expiry signed together with the answer, and with only seventeen possible answers two visitors served in the same second routinely share one, so treating that value as single-use would reject legitimate solvers.
 
 ## Per-plugin providers
 
@@ -416,10 +416,12 @@ Which to pick is mostly a question of what you are willing to depend on:
 | Third-party script | none | CDN (self-hostable) | Cloudflare only | Google only |
 | Outbound call from your server | none | none | one per submission | one per submission |
 | Subresource Integrity | n/a | yes, pinned | not possible | not possible |
-| Bot resistance | lowest | CPU cost per solve | highest | high |
+| Bot resistance | only clients that never read the page | CPU cost per solve | highest | high |
 | Fails if the third party is down | n/a | interstitial degrades | nobody can pass (default) | nobody can pass (default) |
 
-- **`math`** — asks "What is A + B?" with single-digit operands. Low-friction proof-of-effort, no JS bundle, no external script load. Defeats the laziest bots; trivial for a human.
+- **`math`** — asks "What is A + B?" with single-digit operands. No JS bundle, no external script load, trivial for a human, and nearly as trivial for a script: the question is in the page, so anything that parses the page can answer it. It stops clients that never read the page, and nothing else. It is the default when `challenge.provider` is not set, and `bin/firewall-lint` warns about every rule it answers; prefer `altcha`.
+
+  The answer is never in the page. The hidden `challenge_state` field is the expiry plus an HMAC over the answer and the expiry, keyed with `challenge.secret`, and verification recomputes that HMAC from the posted answer. Before 2.39.0 the state carried the answer itself, so a script could post it back without reading the question (#487). An interstitial rendered by an earlier version is refused once after the upgrade, and the visitor is asked again.
 - **`altcha`** — embeds the [ALTCHA](https://altcha.org/docs/v2/) v2 widget with a pre-computed challenge (no server round-trip to fetch one). The visitor's browser brute-forces `SHA-256(salt + N) == challenge`; the salt embeds an expiry and the challenge is HMAC-signed with `challenge.secret`, so the server stays stateless. Privacy-respecting, and imposes a per-solve CPU cost on bots. Solved challenges are single-use — see [Single-use solutions](#single-use-solutions).
 
   The widget script is pinned to an exact version and served with a Subresource Integrity digest. To self-host it, or to serve it from a host your CSP already allows, set both options — supplying `widget_src` without `widget_integrity` emits no `integrity` attribute, since a digest that does not match the bytes would block the script entirely:

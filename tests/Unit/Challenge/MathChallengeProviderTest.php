@@ -95,12 +95,12 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $provider = new MathChallengeProvider($tokenManager);
 
         [$state, $answer] = $this->renderAndExtractSolution($provider);
-        [$data, $signature] = explode('.', $state, 2);
+        [$exp, $signature] = explode('.', $state, 2);
 
-        // Bump the answer in the data half — signature should no longer match.
-        $tampered = ((string) ((int) $answer + 1)) . substr($data, strlen($answer)) . '.' . $signature;
+        // Push the expiry out: the signature covers it, so it no longer matches.
+        $tampered = ((int) $exp + 3600) . '.' . $signature;
 
-        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($tampered, (string) ((int) $answer + 1))));
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($tampered, $answer)));
     }
 
     public function testVerifyRejectsExpiredState(): void
@@ -109,10 +109,89 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $provider = new MathChallengeProvider($tokenManager);
 
         // Hand-craft an expired (but properly signed) state.
-        $data = '5|' . (time() - 60);
-        $expired = $data . '.' . $tokenManager->sign($data);
+        $exp = (string) (time() - 60);
+        $expired = $exp . '.' . $tokenManager->sign('math|5|' . $exp);
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($expired, '5')));
+    }
+
+    /**
+     * The page must not carry the answer (#487).
+     *
+     * Before #487 the state was `answer|exp.signature`, and posting its first
+     * segment back passed every time. Nothing in the state may now equal the
+     * answer, and nothing a script can lift from it may pass.
+     */
+    public function testTheStateDoesNotCarryTheAnswer(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+
+        [$state, $answer] = $this->renderAndExtractSolution($provider);
+
+        $this->assertStringNotContainsString('|', $state);
+        [$exp, ] = explode('.', $state, 2);
+        $this->assertNotSame($answer, $exp);
+
+        foreach (preg_split('/[.|]/', $state) ?: [] as $segment) {
+            if ($segment === $answer) {
+                continue;
+            }
+
+            $this->assertFalse(
+                $provider->verifySolution($this->makeSubmissionRequest($state, $segment)),
+                'A segment of the state passed as the answer.'
+            );
+        }
+
+        $this->assertTrue($provider->verifySolution($this->makeSubmissionRequest($state, $answer)));
+    }
+
+    /**
+     * An interstitial rendered before the upgrade is refused, not misread.
+     *
+     * Its state is `answer|exp.signature`, correctly signed in the old format.
+     * Posting the right answer to it must fail: accepting it would keep the
+     * leak open for as long as old pages are in circulation.
+     */
+    public function testAStateInThePre487FormatIsRefused(): void
+    {
+        $tokenManager = new TokenManager(self::SECRET);
+        $provider = new MathChallengeProvider($tokenManager);
+
+        $data = '14|' . (time() + 300);
+        $legacy = $data . '.' . $tokenManager->sign($data);
+
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($legacy, '14')));
+    }
+
+    /**
+     * A signature made by the same secret for something else does not pass.
+     *
+     * Without the `math|` prefix, a value signed as `answer|exp` elsewhere
+     * would be accepted here as a solved sum.
+     */
+    public function testASignatureOverUnprefixedDataIsRefused(): void
+    {
+        $tokenManager = new TokenManager(self::SECRET);
+        $provider = new MathChallengeProvider($tokenManager);
+
+        $exp = (string) (time() + 300);
+        $state = $exp . '.' . $tokenManager->sign('14|' . $exp);
+
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, '14')));
+    }
+
+    /**
+     * A state signed by another secret does not pass with the right answer.
+     */
+    public function testAStateFromAnotherSecretIsRefused(): void
+    {
+        $other = new MathChallengeProvider(new TokenManager('a-different-secret'));
+        [$state, $answer] = $this->renderAndExtractSolution($other);
+
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, $answer)));
     }
 
     public function testGetNameReturnsMath(): void
@@ -141,36 +220,35 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $this->assertNotEmpty($stateMatch, 'Hidden state field missing from rendered HTML');
         $state = $stateMatch[1];
 
-        // The state encodes "answer|exp.signature" — split it back out so
-        // the test knows the right answer without parsing the question.
-        [$data, ] = explode('.', $state, 2);
-        [$answer, ] = explode('|', $data, 2);
+        // The state no longer carries the answer (#487), so solve the
+        // question the way a visitor does.
+        preg_match('/What is (\d+) \+ (\d+)\?/', $html, $question);
+        $this->assertNotEmpty($question, 'Question missing from rendered HTML');
 
-        return [$state, $answer];
+        return [$state, (string) ((int) $question[1] + (int) $question[2])];
     }
 
     /**
-     * Signed state whose data half is not `answer|expiry`.
+     * States that are not `exp.signature` with a whole-number expiry.
      *
      * @return array<string, array{0: string}>
      */
     public static function malformedStateDataProvider(): array
     {
         return [
-            'no separator' => ['7'],
-            'two separators' => ['7|9999999999|extra'],
-            'empty' => [''],
-            'separator only' => ['|'],
+            'empty expiry' => [''],
+            'expiry is not a number' => ['soon'],
+            'signed expiry carries a separator' => ['7|9999999999'],
+            'negative expiry' => ['-9999999999'],
         ];
     }
 
     /**
-     * A correctly signed state can still be the wrong shape.
+     * A state signed with the real secret can still be the wrong shape.
      *
-     * The signature is checked before the payload is split, so anyone holding
-     * the secret — including a future bug in this class — can present signed
-     * state that does not parse. Signing each case with the real secret is
-     * the point: it reaches the shape check rather than stopping at the HMAC.
+     * Each is signed over exactly what verification would recompute, with the
+     * right answer, so the only thing left to refuse it is the shape check on
+     * the expiry.
      */
     #[DataProvider('malformedStateDataProvider')]
     public function testCorrectlySignedMalformedStateIsRejected(string $data): void
@@ -178,7 +256,7 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $tokenManager = new TokenManager(self::SECRET);
         $provider = new MathChallengeProvider($tokenManager);
 
-        $state = $data . '.' . $tokenManager->sign($data);
+        $state = $data . '.' . $tokenManager->sign('math|7|' . $data);
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, '7')));
     }
@@ -196,7 +274,7 @@ final class MathChallengeProviderTest extends AbstractTestCase
                 MathChallengeProvider::ANSWER_FIELD => '7',
             ]],
             'answer is an array' => [[
-                MathChallengeProvider::STATE_FIELD => '7|9999999999.sig',
+                MathChallengeProvider::STATE_FIELD => '9999999999.sig',
                 MathChallengeProvider::ANSWER_FIELD => ['7'],
             ]],
             'both are arrays' => [[

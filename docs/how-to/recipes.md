@@ -316,7 +316,7 @@ Everyone proves they are human; your own people do not:
 
 ```yaml
 challenge:
-  provider: math
+  provider: altcha
   secret: '%env(FIREWALL_CHALLENGE_SECRET)%'
   path: /_firewall/challenge
 
