@@ -74,7 +74,7 @@ use Kanopi\Firewall\Utility\DegradedBackends;
  * rather than ten -- is much better than the alternative, which is being wrong
  * about who is banned across the whole fleet.
  */
-class SharedStorage extends AbstractStorageBase
+class SharedStorage extends AbstractStorageBase implements AtomicAddInterface
 {
     use LoggingTrait;
 
@@ -223,6 +223,31 @@ class SharedStorage extends AbstractStorageBase
         $this->local->set($key, $value, $expire);
 
         return $stored;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * Asked of the store that is answering reads -- the shared one while it is
+     * up, since that is the one the fleet agrees on -- and mirrored to local
+     * when it succeeds, as `set()` is. NULL when that store cannot add
+     * atomically, which sends the caller back to reading and writing through
+     * this class as before.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        $storage = $this->reader();
+        if (!$storage instanceof AtomicAddInterface) {
+            return null;
+        }
+
+        $added = $storage->add($key, $value, $expire);
+
+        if ($added === true && $storage !== $this->local) {
+            $this->local->set($key, $value, $expire);
+        }
+
+        return $added;
     }
 
     /**

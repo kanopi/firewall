@@ -116,6 +116,22 @@ class RedisStorageIntegrationTest extends IntegrationTestCase
     }
 
     /**
+     * Only the first add wins, and the TTL is set by the same command (#486).
+     */
+    public function testOnlyTheFirstAddWins(): void
+    {
+        $storage = $this->storage();
+
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'first'], 60));
+        $this->assertFalse($storage->add('fw_challenge_solution:abc', ['client' => 'second'], 60));
+        $this->assertSame(['client' => 'first'], $storage->get('fw_challenge_solution:abc'));
+
+        $ttl = $this->connect()->ttl($this->prefix . 'block:fw_challenge_solution:abc');
+        $this->assertGreaterThan(0, $ttl);
+        $this->assertLessThanOrEqual(60, $ttl);
+    }
+
+    /**
      * A TTL actually removes the block, which is what lets expire() do nothing.
      */
     public function testATtlExpiresTheBlockWithoutASweep(): void

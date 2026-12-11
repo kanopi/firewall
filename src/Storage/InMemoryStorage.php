@@ -16,7 +16,7 @@ use Kanopi\Firewall\Traits\AddressMatchTrait;
 /**
  * In-memory key-value store for temporary runtime use.
  */
-class InMemoryStorage extends AbstractStorageBase implements QueryableStorageInterface
+class InMemoryStorage extends AbstractStorageBase implements QueryableStorageInterface, AtomicAddInterface
 {
     use AddressMatchTrait;
 
@@ -68,6 +68,38 @@ class InMemoryStorage extends AbstractStorageBase implements QueryableStorageInt
         ]);
 
         $this->recordOffense($key);
+
+        return true;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * Atomic within this process, which is all this backend ever sees. Reads
+     * the store directly rather than through `get()`: `FileStorage` runs this
+     * under its exclusive lock, and its `get()` and `delete()` would take that
+     * lock again.
+     *
+     * Records no offense. `set()` does, for every key, and that is how a
+     * consumed challenge solution came to be counted as one; nothing written
+     * through here is a block.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        $held = $this->store[$key] ?? null;
+        if ($held !== null && ($held['expire'] === 0 || $held['expire'] >= time())) {
+            return false;
+        }
+
+        $this->store[$key] = [
+            'value' => $value,
+            'expire' => $expire > 0 ? time() + $expire : 0,
+        ];
+
+        $this->getLogger()->debug('Value added to memory storage', [
+            'key' => $key,
+            'expire' => $expire,
+        ]);
 
         return true;
     }
