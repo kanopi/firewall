@@ -49,6 +49,7 @@ $ grep Preset-Version vendor/kanopi/firewall/presets/drupal.yml
 | `lists/*.txt` | Curated data the presets above read through `metadata.sources`. |
 | `storage-pantheon.yml` | Storage wiring for Pantheon-hosted sites. |
 | `logging-pantheon.yml` | Logging wiring for Pantheon-hosted sites. |
+| `challenge-pantheon.yml` | Challenge wiring for Pantheon-hosted sites: a `STYXKEY_` pass cookie the CDN forwards, and `altcha`. |
 | `config.yml` | Convenience bundle of the two URL-pattern presets (`malicious-urls.yml` + `wordpress.yml`). No rate limiting or vulnerability scoring. |
 | `example-*.yml` | Worked examples referenced from the docs. |
 

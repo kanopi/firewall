@@ -141,10 +141,11 @@ A visitor solves the challenge and is immediately challenged again.
 $ firewall-check --config=firewall.yml --ip=203.0.113.9 --url=/_firewall/challenge --explain
 ```
 
-**Four causes, in the order they actually happen:**
+**Five causes, in the order they actually happen:**
 
 | | |
 |---|---|
+| **A CDN strips the pass cookie** | On Pantheon, a cookie whose name does not start with `STYXKEY_` never reaches PHP, so a solved challenge is never seen. `firewall-doctor` reports it there. Include `presets/challenge-pantheon.yml`, or set `challenge.cookie_name: STYXKEY_fw_challenge_pass`. |
 | **Your application routes the submission path** | `challenge.path` (default `/_firewall/challenge`) must reach the firewall, and the firewall must run before your router. If the app claims that URL, no solution is ever received. |
 | **The token was earned against a different provider** | A token carries a `prv` claim and only satisfies rules using *that* provider. A visitor who solved a `math` challenge is still challenged by a `turnstile` rule. This is deliberate. |
 | **The client IP changes between solving and returning** | Tokens are IP-bound. Behind a proxy whose trusted-proxy configuration is wrong, every request can look like a different client. |

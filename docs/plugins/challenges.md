@@ -182,6 +182,8 @@ public function onChallenged(RequestChallenged $event): void
   No `RequestChallenged` is dispatched for it, so listener notices aren't added there.
 - **Pantheon:** its edge only forwards cookies whose names match its own patterns. Start
   `challenge.cookie_name`, and your marker's name, with `STYXKEY_`, or neither comes back.
+  [`presets/challenge-pantheon.yml`](../presets/available.md#challenge-pantheonyml) sets the
+  cookie name, and `firewall-doctor` reports one without the prefix on Pantheon.
 
 ## Wording, language and styling
 
