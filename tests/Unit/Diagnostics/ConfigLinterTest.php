@@ -1393,6 +1393,10 @@ class ConfigLinterTest extends AbstractTestCase
                 ['config' => $search],
                 ['config' => ['203.0.113.0/24'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class, 'metadata' => ['mode' => 'log']],
             ],
+            'an address block whose config is a map' => [
+                ['config' => $search],
+                ['config' => ['bad' => '203.0.113.9'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],
+            ],
             'an address block that matches nothing' => [
                 ['config' => $search],
                 ['config' => ['not-an-address', '10.0.0.0/33'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],

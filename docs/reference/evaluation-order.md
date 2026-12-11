@@ -117,7 +117,12 @@ Both checks read rule lists and `IpAddress` rules:
   forwarding headers (`X-Forwarded-For` and the like) are not, so those aren't reported.
 - **`RateLimit` and `Crs` aren't compared.** Whether a rate limit fires depends on a count
   no configuration shows, and CRS matches request bodies against its own rule set.
-- **Rules loaded from a `source`** aren't compared yet ([#502](https://github.com/kanopi/firewall/issues/502)).
+- **Rules loaded from `metadata.sources`** are compared alongside inline ones. A local list is
+  read and decoded the way the firewall decodes it. A remote one is compared only if the
+  [source cache](../configuration/sources.md#where-it-is-written) already holds it, after
+  a request has loaded it or `bin/firewall-sources` has synced it: the linter never fetches.
+  If the site sets `KANOPI_FIREWALL_CACHE_DIR`, the process running the linter needs it too,
+  or it looks in the default directory. A source it cannot read contributes nothing.
 
 ### A challenge rule beats a block rule on the same request
 
@@ -160,8 +165,8 @@ beside `query_count.f > 10` on the block.
 
 `bin/firewall-lint` warns about each challenge rule that can match a request a block rule
 also matches, and names the block rules. It only claims an overlap it can show. It stays
-quiet about anything it cannot reason about (two regexes, `#all`, rules loaded from a
-`source`), and about two tests on one variable that only a contrived value passes, such as
+quiet about anything it cannot reason about (two regexes, `#all`, a remote source that was
+never fetched), and about two tests on one variable that only a contrived value passes, such as
 `path@starts_with:/search` beside `path@contains:/.env`.
 
 ## Refusing and recording are separate
