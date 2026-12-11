@@ -32,6 +32,7 @@ use Kanopi\Firewall\Plugins\PluginInterface;
 use Kanopi\Firewall\Plugins\PluginManager;
 use Kanopi\Firewall\Plugins\ScheduledRuleInterface;
 use Kanopi\Firewall\Storage\StorageFactory;
+use Kanopi\Firewall\Storage\AtomicAddInterface;
 use Kanopi\Firewall\Storage\ConcurrencyGaugeInterface;
 use Kanopi\Firewall\Storage\StorageInterface;
 use Kanopi\Firewall\Tarpit\TarpitGate;
@@ -2521,12 +2522,18 @@ final class Firewall
      * everything else is waved through, so custom providers and the math
      * provider are unaffected.
      *
-     * Note this is a read-then-write against the storage backend, which
-     * exposes no atomic add. Two submissions of the same solution racing
-     * within the same instant can therefore both succeed. That narrows the
-     * window from the full challenge lifetime to microseconds, which is
-     * what matters here — the attack this closes is redistributing one
-     * solve to many clients over seconds or minutes, not winning a race.
+     * Spending is one atomic step on any storage implementing
+     * `AtomicAddInterface`, which every built-in backend does: of two
+     * submissions of one solution arriving together, exactly one passes. It
+     * used to be a read and then a write, so both read "not spent" and both
+     * passed, and one solve could be turned into several passes by posting it
+     * in parallel (#486).
+     *
+     * A storage without it, or one that cannot be asked right now, gets the
+     * read-then-write it always had. That still closes the window that
+     * matters most -- redistributing one solve to many clients over seconds
+     * or minutes -- and an outage does not refuse every solver, which treating
+     * "could not tell" as "spent" would.
      *
      * @param Request $request
      *   The POST carrying the solution.
@@ -2558,18 +2565,28 @@ final class Firewall
         // apart from a cached page (#417).
         $client = hash('sha256', (string) $request->getClientIp());
 
+        // Storage treats the third argument as a lifetime in seconds. Keep
+        // the record only until the solution would expire on its own.
+        $ttl = max(1, $receipt['expires'] - time());
+        $record = ['consumed_at' => time(), 'client' => $client];
+
+        $added = $this->storage instanceof AtomicAddInterface
+            ? $this->storage->add($key, $record, $ttl)
+            : null;
+
+        if ($added === true) {
+            return true;
+        }
+
         $spent = $this->storage->get($key);
 
-        if ($spent !== null) {
+        if ($added === false || $spent !== null) {
             $this->reportSharedSolution($request, $spent, $client);
 
             return false;
         }
 
-        // Storage treats the third argument as a lifetime in seconds. Keep
-        // the record only until the solution would expire on its own.
-        $ttl = max(1, $receipt['expires'] - time());
-        $this->storage->set($key, ['consumed_at' => time(), 'client' => $client], $ttl);
+        $this->storage->set($key, $record, $ttl);
 
         return true;
     }

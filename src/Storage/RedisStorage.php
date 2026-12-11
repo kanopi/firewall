@@ -39,7 +39,7 @@ use Redis;
  * JSON rather than `serialize()`, as everywhere else this library writes and reads back --
  * a store an attacker can reach is exactly what should not be deserialised (CWE-502).
  */
-class RedisStorage extends AbstractStorageBase implements QueryableStorageInterface, ConcurrencyGaugeInterface
+class RedisStorage extends AbstractStorageBase implements QueryableStorageInterface, ConcurrencyGaugeInterface, AtomicAddInterface
 {
     use AddressMatchTrait;
 
@@ -174,6 +174,35 @@ class RedisStorage extends AbstractStorageBase implements QueryableStorageInterf
             ]);
 
             return false;
+        }
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * `SET key value NX EX ttl`: one command, so Redis decides who was first.
+     * An expired key is already gone in Redis, so there is nothing to take
+     * over. Records no offense; nothing written through here is a block.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        if (!$this->redis instanceof Redis) {
+            return null;
+        }
+
+        try {
+            $encoded = json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $options = $expire > 0 ? ['nx', 'ex' => $expire] : ['nx'];
+
+            // phpredis answers TRUE when it wrote and FALSE when NX refused.
+            return $this->redis->set($this->blockKey($key), $encoded, $options) === true;
+        } catch (\Exception $exception) {
+            $this->getLogger()->error('Failed to add to Redis storage', [
+                'key' => $key,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
         }
     }
 

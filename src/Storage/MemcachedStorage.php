@@ -57,7 +57,7 @@ use Memcached;
  * that decision is made inside ext-memcached, before this class sees the value -- which is
  * one more reason a Memcached server must not be reachable by anything untrusted.
  */
-class MemcachedStorage extends AbstractStorageBase implements QueryableStorageInterface, BestEffortEnumerationInterface
+class MemcachedStorage extends AbstractStorageBase implements QueryableStorageInterface, BestEffortEnumerationInterface, AtomicAddInterface
 {
     use AddressMatchTrait;
 
@@ -351,6 +351,46 @@ class MemcachedStorage extends AbstractStorageBase implements QueryableStorageIn
         $this->recordOffense($key);
 
         return true;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * Memcached's own `add`, which stores only when the key is absent, in one
+     * command. An item past its expiry is absent to Memcached too. Indexed
+     * after the write rather than before, as `set()` does it, so a refused add
+     * leaves the index alone. Records no offense; nothing written through here
+     * is a block.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        if (!$this->memcached instanceof Memcached) {
+            return null;
+        }
+
+        $expiresAt = $expire > 0 ? time() + $expire : 0;
+        $encoded = $this->encode(['v' => $value, 'e' => $expiresAt], $key);
+
+        if ($encoded === null) {
+            return null;
+        }
+
+        if ($this->memcached->add($this->blockKey($key), $encoded, $this->itemExpiry($expiresAt))) {
+            $this->indexAdd($key, $expiresAt);
+
+            return true;
+        }
+
+        if ($this->memcached->getResultCode() === Memcached::RES_NOTSTORED) {
+            return false;
+        }
+
+        $this->getLogger()->error('Failed to add to Memcached storage', [
+            'key' => $key,
+            'error' => $this->memcached->getResultMessage(),
+        ]);
+
+        return null;
     }
 
     /**

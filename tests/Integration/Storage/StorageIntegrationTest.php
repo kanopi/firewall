@@ -341,6 +341,36 @@ class StorageIntegrationTest extends IntegrationTestCase
             'countOffenses() and listOffenses() must agree'
         );
 
+        // An atomic add relies on the driver reporting a duplicate key as DBAL's
+        // UniqueConstraintViolationException, which each platform has to map
+        // from its own error code (#486). Only a real server can show that.
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'first'], 3600), 'First add wins');
+        $this->assertFalse($storage->add('fw_challenge_solution:abc', ['client' => 'second'], 3600), 'Second add loses');
+        $this->assertSame('first', $storage->get('fw_challenge_solution:abc')['client']);
+        $connection->executeStatement(
+            "UPDATE $tableName SET expire = ? WHERE remote_address = ?",
+            [time() - 1, 'fw_challenge_solution:abc']
+        );
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'third'], 3600), 'An expired row is free');
+
+        // The block that loses the race to insert updates instead of failing (#486).
+        $request = Request::create('/', 'GET', [], [], [], ['REMOTE_ADDR' => '192.0.2.44']);
+        $request->attributes->set('x-request-id', 'race');
+        $request->attributes->set('blocking-plugin', $plugin);
+        $row = $storage->getStorageData($request, $plugin);
+        $racer = new class ([
+            'connection' => $connection,
+            'storage_table' => $tableName,
+            'offenses_table' => $offensesTable,
+        ]) extends DatabaseStorage {
+            public function exists(string $key): bool
+            {
+                return false;
+            }
+        };
+        $this->assertTrue($racer->set('192.0.2.44', $row, 3600));
+        $this->assertTrue($racer->set('192.0.2.44', $row, 3600), 'The block that lost the race failed');
+
         // Clean up
         $connection->executeStatement("DROP TABLE $tableName");
         $connection->executeStatement("DROP TABLE $offensesTable");

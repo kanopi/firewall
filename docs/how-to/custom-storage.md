@@ -169,3 +169,26 @@ class MyStorage extends AbstractStorageBase implements QueryableStorageInterface
 **This is deliberately optional.** The Memcached example above cannot reliably list keys, and a backend that cannot enumerate should simply not implement the interface rather than return an empty set that reads as "nothing is blocked". Callers are expected to check with `instanceof` — see [Searching and Un-blocking](../configuration/storage.md#searching-and-un-blocking).
 
 If you do implement it, two behaviours are worth matching so operators get consistent results across backends: `find()` should exclude records whose expiry has lapsed, and `deleteMatching()` should clear the address's offense history alongside the block.
+
+## Optional: An Atomic Add
+
+A solved single-use challenge (ALTCHA) is recorded as spent so it cannot be posted twice. If your backend can write a key only when it is absent, in one operation, implement `AtomicAddInterface` and two posts of one solution arriving together cannot both pass:
+
+```php
+use Kanopi\Firewall\Storage\AtomicAddInterface;
+
+class MyStorage extends AbstractStorageBase implements AtomicAddInterface
+{
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        // TRUE: this call wrote it. FALSE: a live value was already there.
+        // NULL: the backend could not be asked.
+    }
+}
+```
+
+Three things matter:
+
+- **The check and the write must be one operation on the backend:** a unique key, `SET NX`, Memcached's `add`, or a write under a lock every process takes. A backend that can only check and then write should not implement this. Without it the firewall reads and then writes itself, which is the same thing.
+- **NULL is not FALSE.** FALSE means "already spent" and refuses the visitor. Returning it for an error would refuse every solver for as long as the error lasts. Return NULL and the firewall falls back to reading and writing.
+- **An expired entry counts as absent.** Take it over, as `set()` would.

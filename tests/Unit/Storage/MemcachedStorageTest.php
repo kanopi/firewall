@@ -1210,4 +1210,41 @@ final class MemcachedStorageTest extends AbstractTestCase
         $this->assertArrayNotHasKey('203.0.113.250', $entries);
         $this->assertArrayHasKey('203.0.113.5', $entries);
     }
+
+    /**
+     * Only the first add for a key is stored, and only it is indexed (#486).
+     */
+    public function testOnlyTheFirstAddIsStoredAndIndexed(): void
+    {
+        $storage = $this->storage();
+
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'first'], 300));
+        $this->assertFalse($storage->add('fw_challenge_solution:abc', ['client' => 'second'], 300));
+
+        $this->assertSame('first', $this->document('firewall:block:fw_challenge_solution:abc')['v']['client']);
+        $this->assertSame(0, $storage->countOffenses('fw_challenge_solution:abc'), 'An add is not an offense.');
+    }
+
+    /**
+     * A failed add is "unknown", not "already there", and is reported.
+     */
+    public function testAFailedAddIsUnknown(): void
+    {
+        $this->memcached->failNext('add');
+
+        $this->assertNull($this->storage()->add('k', ['n' => 1], 60));
+        $this->assertTrue($this->logged()->hasErrorContaining('Failed to add to Memcached storage'));
+    }
+
+    /**
+     * A value that cannot be encoded, or no connection, is "unknown" too.
+     */
+    public function testAnAddThatCannotBeMadeIsUnknown(): void
+    {
+        $this->assertNull($this->storage()->add('k', ['bad' => NAN], 60));
+
+        $storage = $this->storage();
+        (new \ReflectionProperty(MemcachedStorage::class, 'memcached'))->setValue($storage, null);
+        $this->assertNull($storage->add('k', ['n' => 1], 60));
+    }
 }

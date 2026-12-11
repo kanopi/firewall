@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Kanopi\Firewall\Storage;
 
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Schema\Table;
@@ -22,7 +23,7 @@ use Symfony\Component\HttpFoundation\Request;
 /**
  * Connection to Database Storage related items.
  */
-class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInterface
+class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInterface, AtomicAddInterface
 {
     use AddressMatchTrait;
     use DatabaseTrait;
@@ -132,81 +133,27 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
         $isBlockRecord = isset($value['request']);
 
         try {
-            // Pre-fix this used `@serialize(...)`, so any future caller who
-            // unserialize()'d the column would have a CWE-502 PHP Object
-            // Injection sink fed by the row's content. `serializeRequest()`
-            // returns a plain array (scalars + nested arrays + headers/
-            // cookies bags pre-flattened to arrays), which JSON round-trips
-            // cleanly. The `@` is dropped — json_encode failures should be
-            // logged and abort the write rather than store a "false" string
-            // silently.
-            //
-            // `set()` is the interface's general key/value write, not only the
-            // block-record writer, and this implementation used to assume otherwise.
-            // `Firewall::consumeSingleUseSolution()` stores `['consumed_at' => ...]`
-            // through it to make a solved challenge single-use, and that value has no
-            // request, no timestamp, no plugin and no event id.
-            //
-            // Measured on a site using database storage: reading those keys
-            // unconditionally emitted two PHP warnings, and with `display_errors` on
-            // they were written into the challenge endpoint's response *ahead of its
-            // JSON body*, so the browser's JSON.parse() failed and the interstitial
-            // reported "Verification failed" on a challenge the visitor had in fact
-            // just passed. The insert then failed anyway on `plugin`, which is NOT
-            // NULL with no default, so `set()` returned FALSE and stored nothing --
-            // the replay guard recorded no solution and a solved token stayed
-            // replayable until it expired. `InMemoryStorage` and `FileStorage` store
-            // the array as given and had neither problem.
-            //
-            // The defaults are supplied here rather than added to the schema because
-            // `getStorageTables()` only runs when the table is missing, so a column
-            // default would not reach any installation already carrying this table.
-            $value['request'] = json_encode(
-                $value['request'] ?? null,
-                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES
-            );
-
-            // Accepts what the block path sends (an ISO-8601 string from
-            // `getStorageData()`), a Unix timestamp, or nothing at all. A failed parse
-            // used to store 0, which reads back as 1970.
-            $timestamp = $value['timestamp'] ?? null;
-            $value['timestamp'] = is_numeric($timestamp)
-                ? (int) $timestamp
-                : (strtotime((string) $timestamp) ?: time());
-
-            // Both are NOT NULL in `getStorageTables()`.
-            $value['plugin'] ??= '';
-            $value['event_id'] ??= '';
-
-            $data = array_merge(
-                $value,
-                [
-                    'remote_address' => $key,
-                    'expire' => $expire > 0 ? time() + $expire : $expire,
-                ]
-            );
-            $data['metadata'] = json_encode($data);
-            $data = $this->enforceTableData($this->config['storage_table'], $data);
+            $data = $this->storageRow($key, $value, $expire);
             if ($this->exists($key)) {
-                $this->connection->update(
-                    $this->config['storage_table'],
-                    $data,
-                    [
-                        'remote_address' => $key,
-                    ]
-                );
-                $this->getLogger()->debug('Updated existing entry in database storage', [
-                    'key' => $key,
-                    'table' => $this->config['storage_table'],
-                    'expire' => $expire,
-                ]);
+                $this->updateRow($key, $data, $expire);
             } else {
-                $this->connection->insert($this->config['storage_table'], $data);
-                $this->getLogger()->debug('Inserted new entry in database storage', [
-                    'key' => $key,
-                    'table' => $this->config['storage_table'],
-                    'expire' => $expire,
-                ]);
+                try {
+                    $this->connection->insert($this->config['storage_table'], $data);
+                    $this->getLogger()->debug('Inserted new entry in database storage', [
+                        'key' => $key,
+                        'table' => $this->config['storage_table'],
+                        'expire' => $expire,
+                    ]);
+                } catch (UniqueConstraintViolationException) {
+                    // Another request wrote this key between `exists()` and here: two
+                    // requests from one address blocked at the same moment, which a
+                    // scanner's parallel burst makes routine. Both blocks are right, so
+                    // this one becomes the update it would have been a moment later.
+                    // It used to be logged at `error`, return FALSE, log "Failed to
+                    // block IP" on top, and skip `recordOffense()`, so escalation saw
+                    // one offense fewer than there were (#486).
+                    $this->updateRow($key, $data, $expire);
+                }
             }
         } catch (\Exception $exception) {
             $this->getLogger()->error('Failed to set value in database storage', [
@@ -226,6 +173,170 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
         }
 
         return true;
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * A plain `INSERT`: the primary key on `remote_address` is what makes it
+     * atomic, so a duplicate key is the answer "already there" rather than an
+     * error. A row that is there but expired, waiting for `expire()`, is
+     * deleted -- only if it is still expired, in the same statement -- and the
+     * insert tried once more. If a concurrent call takes the key in between,
+     * the second insert is the duplicate and this call lost, which is correct.
+     *
+     * Records no offense: `set()` only does for a block record, and nothing
+     * written through here is one.
+     */
+    public function add(string $key, array $value, int $expire = 0): ?bool
+    {
+        try {
+            $data = $this->storageRow($key, $value, $expire);
+
+            if ($this->insertIfAbsent($data)) {
+                return true;
+            }
+
+            $freed = $this->connection->createQueryBuilder()
+                ->delete($this->config['storage_table'])
+                ->where('remote_address = :remote_address')
+                ->andWhere('expire > 0')
+                ->andWhere('expire < :now')
+                ->setParameter('remote_address', $key)
+                ->setParameter('now', time())
+                ->executeStatement();
+
+            return $freed > 0 && $this->insertIfAbsent($data);
+        } catch (\Exception $exception) {
+            $this->getLogger()->error('Failed to add value to database storage', [
+                'key' => $key,
+                'table' => $this->config['storage_table'],
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * Insert a row, and say whether the key was free.
+     *
+     * @param array<string, mixed> $data
+     *   A row from `storageRow()`.
+     *
+     * @return bool
+     *   TRUE when inserted, FALSE when the key was already taken.
+     *
+     * @phpstan-impure
+     *   It writes: a second call for the same row answers differently.
+     */
+    private function insertIfAbsent(array $data): bool
+    {
+        try {
+            $this->connection->insert($this->config['storage_table'], $data);
+        } catch (UniqueConstraintViolationException) {
+            return false;
+        }
+
+        $this->getLogger()->debug('Added new entry to database storage', [
+            'key' => $data['remote_address'] ?? null,
+            'table' => $this->config['storage_table'],
+        ]);
+
+        return true;
+    }
+
+    /**
+     * Overwrite the row for a key.
+     *
+     * @param array<string, mixed> $data
+     *   A row from `storageRow()`.
+     */
+    private function updateRow(string $key, array $data, int $expire): void
+    {
+        $this->connection->update(
+            $this->config['storage_table'],
+            $data,
+            [
+                'remote_address' => $key,
+            ]
+        );
+        $this->getLogger()->debug('Updated existing entry in database storage', [
+            'key' => $key,
+            'table' => $this->config['storage_table'],
+            'expire' => $expire,
+        ]);
+    }
+
+    /**
+     * The row `set()` and `add()` write for a key.
+     *
+     * @param array<string, mixed> $value
+     *   What the caller stores.
+     *
+     * @return array<string, mixed>
+     *   Column values for the storage table.
+     *
+     * @throws \JsonException
+     *   When the request cannot be encoded.
+     */
+    private function storageRow(string $key, array $value, int $expire): array
+    {
+        // Pre-fix this used `@serialize(...)`, so any future caller who
+        // unserialize()'d the column would have a CWE-502 PHP Object
+        // Injection sink fed by the row's content. `serializeRequest()`
+        // returns a plain array (scalars + nested arrays + headers/
+        // cookies bags pre-flattened to arrays), which JSON round-trips
+        // cleanly. The `@` is dropped — json_encode failures should be
+        // logged and abort the write rather than store a "false" string
+        // silently.
+        //
+        // `set()` is the interface's general key/value write, not only the
+        // block-record writer, and this implementation used to assume otherwise.
+        // `Firewall::consumeSingleUseSolution()` stores `['consumed_at' => ...]`
+        // through it to make a solved challenge single-use, and that value has no
+        // request, no timestamp, no plugin and no event id.
+        //
+        // Measured on a site using database storage: reading those keys
+        // unconditionally emitted two PHP warnings, and with `display_errors` on
+        // they were written into the challenge endpoint's response *ahead of its
+        // JSON body*, so the browser's JSON.parse() failed and the interstitial
+        // reported "Verification failed" on a challenge the visitor had in fact
+        // just passed. The insert then failed anyway on `plugin`, which is NOT
+        // NULL with no default, so `set()` returned FALSE and stored nothing --
+        // the replay guard recorded no solution and a solved token stayed
+        // replayable until it expired. `InMemoryStorage` and `FileStorage` store
+        // the array as given and had neither problem.
+        //
+        // The defaults are supplied here rather than added to the schema because
+        // `getStorageTables()` only runs when the table is missing, so a column
+        // default would not reach any installation already carrying this table.
+        $value['request'] = json_encode(
+            $value['request'] ?? null,
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES
+        );
+
+        // Accepts what the block path sends (an ISO-8601 string from
+        // `getStorageData()`), a Unix timestamp, or nothing at all. A failed parse
+        // used to store 0, which reads back as 1970.
+        $timestamp = $value['timestamp'] ?? null;
+        $value['timestamp'] = is_numeric($timestamp)
+            ? (int) $timestamp
+            : (strtotime((string) $timestamp) ?: time());
+
+        // Both are NOT NULL in `getStorageTables()`.
+        $value['plugin'] ??= '';
+        $value['event_id'] ??= '';
+
+        $data = array_merge(
+            $value,
+            [
+                'remote_address' => $key,
+                'expire' => $expire > 0 ? time() + $expire : $expire,
+            ]
+        );
+        $data['metadata'] = json_encode($data);
+        return $this->enforceTableData($this->config['storage_table'], $data);
     }
 
     /**
