@@ -331,8 +331,10 @@ class ChallengeTtlCeilingTest extends TestCase
         preg_match('/name="' . preg_quote(MathChallengeProvider::STATE_FIELD, '/') . '" value="([^"]+)"/', $html, $match);
         $this->assertNotEmpty($match, 'state hidden input missing');
 
-        [$data] = explode('.', $match[1], 2);
-        [$answer] = explode('|', $data, 2);
+        // The state no longer carries the answer (#487): solve the question.
+        preg_match('/What is (\d+) \+ (\d+)\?/', $html, $question);
+        $this->assertNotEmpty($question, 'math question missing');
+        $answer = (string) ((int) $question[1] + (int) $question[2]);
 
         return [$match[1], $answer];
     }
@@ -359,9 +361,14 @@ class ChallengeTtlCeilingTest extends TestCase
      */
     private function titles(array $findings, string $status): array
     {
-        return array_values(array_map(
-            static fn(Diagnosis $diagnosis): string => $diagnosis->title,
-            array_filter($findings, static fn(Diagnosis $diagnosis): bool => $diagnosis->status === $status)
+        // The fixture challenges with math because these tests solve it, and math has a
+        // finding of its own (#487) that has nothing to do with the ceiling.
+        return array_values(array_filter(
+            array_map(
+                static fn(Diagnosis $diagnosis): string => $diagnosis->title,
+                array_filter($findings, static fn(Diagnosis $diagnosis): bool => $diagnosis->status === $status)
+            ),
+            static fn(string $title): bool => !str_starts_with($title, 'The math challenge only stops')
         ));
     }
 

@@ -278,8 +278,10 @@ class ChallengeDecisionEventsTest extends TestCase
 
         $this->assertNotEmpty($stateMatch, 'state hidden input missing');
 
-        [$data] = explode('.', $stateMatch[1], 2);
-        [$answer] = explode('|', $data, 2);
+        // The state no longer carries the answer (#487): solve the question.
+        preg_match('/What is (\d+) \+ (\d+)\?/', $html, $question);
+        $this->assertNotEmpty($question, 'math question missing');
+        $answer = (string) ((int) $question[1] + (int) $question[2]);
 
         return [$stateMatch[1], $answer];
     }

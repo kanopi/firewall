@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kanopi\Firewall\Tests\Unit\Diagnostics;
 
+use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Diagnostics\ConfigLinter;
 use Kanopi\Firewall\Diagnostics\Diagnosis;
 use Kanopi\Firewall\Tests\Unit\AbstractTestCase;
@@ -1118,7 +1119,8 @@ class ConfigLinterTest extends AbstractTestCase
     {
         return $this->lint([
             'global' => ['mode' => 'block'],
-            'challenge' => ['provider' => 'math', 'secret' => str_repeat('k', 40)],
+            // Not math: that has a finding of its own (#487), and this helper is about the rule.
+            'challenge' => ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
             'plugins' => [[
                 'plugin' => \Kanopi\Firewall\Plugins\EdgeSignal::class,
                 'response' => $response,
@@ -1204,6 +1206,88 @@ class ConfigLinterTest extends AbstractTestCase
             $this->titles($this->lint($this->goodConfig())),
             static fn(string $title): bool => str_contains(strtolower($title), 'tarpit')
         ));
+    }
+
+    /**
+     * Which rules the math provider answers, from every way a provider is chosen (#487).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: array<int, array<string, mixed>>, 2: ?string}>
+     *   The `challenge:` section, the rules, and the rule names the finding must list,
+     *   or NULL when there must be no finding.
+     */
+    public static function mathProviderProvider(): array
+    {
+        $rule = static fn(string $name, string $response = 'challenge', ?string $provider = null): array => [
+            'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+            'response' => $response,
+            'enable' => true,
+            'metadata' => ['name' => $name] + ($provider === null ? [] : ['challenge_provider' => $provider]),
+            'config' => ['path:/search'],
+        ];
+
+        return [
+            'provider unset' => [[], [$rule('search')], '"search"'],
+            'provider empty' => [['provider' => ''], [$rule('search')], '"search"'],
+            'provider math' => [['provider' => 'math'], [$rule('search')], '"search"'],
+            'provider as a class name' => [['provider' => '\\' . MathChallengeProvider::class], [$rule('search')], '"search"'],
+            'provider altcha' => [['provider' => 'altcha'], [$rule('search')], null],
+            'a rule asks for math under altcha' => [
+                ['provider' => 'altcha'],
+                [$rule('search'), $rule('login', 'challenge', 'math')],
+                '"login"',
+            ],
+            'a rule asks for altcha under math' => [
+                ['provider' => 'math'],
+                [$rule('search', 'challenge', 'altcha'), $rule('login')],
+                '"login"',
+            ],
+            'every rule named' => [[], [$rule('search'), $rule('login')], '"search", "login"'],
+            'nothing challenges' => [['provider' => 'math'], [$rule('admin', 'block')], null],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     * @param array<int, array<string, mixed>> $plugins
+     */
+    #[DataProvider('mathProviderProvider')]
+    public function testTheMathProviderIsReportedWhereverItAnswers(array $challenge, array $plugins, ?string $rules): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['secret' => str_repeat('k', 40)],
+            'plugins' => $plugins,
+        ]);
+
+        $title = 'The math challenge only stops clients that do not read the page';
+        $matching = array_values(array_filter(
+            $this->titles($findings, Diagnosis::WARNING),
+            static fn(string $t): bool => str_starts_with($t, $title)
+        ));
+
+        $this->assertSame($rules === null ? [] : [$title . ': ' . $rules], $matching);
+    }
+
+    /**
+     * The default is named as the reason only when it is the reason.
+     */
+    public function testTheMathFindingSaysWhenMathIsOnlyTheDefault(): void
+    {
+        $lint = fn(array $challenge): ?string => $this->findingFor($this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['secret' => str_repeat('k', 40)],
+            'plugins' => [[
+                'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                'response' => 'challenge',
+                'enable' => true,
+                'metadata' => ['name' => 'search'],
+                'config' => ['path:/search'],
+            ]],
+        ]), 'The math challenge');
+
+        $this->assertStringContainsString('not set', (string) $lint([]));
+        $this->assertStringContainsString('altcha', (string) $lint([]));
+        $this->assertStringNotContainsString('not set', (string) $lint(['provider' => 'math']));
     }
 
     /**

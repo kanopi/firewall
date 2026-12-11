@@ -257,8 +257,10 @@ class ChallengePassRevocationTest extends TestCase
 
         preg_match('/name="' . preg_quote(MathChallengeProvider::STATE_FIELD, '/') . '" value="([^"]+)"/', $html, $match);
         $this->assertNotEmpty($match, 'state hidden input missing');
-        [$data] = explode('.', $match[1], 2);
-        [$answer] = explode('|', $data, 2);
+        // The state no longer carries the answer (#487): solve the question.
+        preg_match('/What is (\d+) \+ (\d+)\?/', $html, $question);
+        $this->assertNotEmpty($question, 'math question missing');
+        $answer = (string) ((int) $question[1] + (int) $question[2]);
 
         $request = Request::create(
             '/_firewall/challenge',

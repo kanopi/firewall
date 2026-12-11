@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Kanopi\Firewall\Diagnostics;
 
 use Kanopi\Firewall\Challenge\ChallengePage;
+use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Page\BlockPage;
 use Kanopi\Firewall\Plugins\PluginInterface;
 use Kanopi\Firewall\Utility\Config;
@@ -160,6 +161,10 @@ class ConfigLinter
         }
 
         foreach ($this->checkChallengeTtl($config, $plugins) as $diagnosi) {
+            $findings[] = $diagnosi;
+        }
+
+        foreach ($this->checkMathProvider($config, $plugins) as $diagnosi) {
             $findings[] = $diagnosi;
         }
 
@@ -1133,6 +1138,72 @@ class ConfigLinter
         }
 
         return $findings;
+    }
+
+    /**
+     * Challenge rules answered by the math provider (#487).
+     *
+     * The math interstitial asks "What is A + B?" in the page, so anything that reads
+     * the page passes: it stops clients that do not parse HTML, and nothing else. That is
+     * true of the provider however it is built, which is why this is a lint finding and
+     * not a fix.
+     *
+     * Reported for each rule whose challenge the math provider would answer: the ones
+     * naming it in `metadata.challenge_provider`, and the ones that name nothing while
+     * `challenge.provider` is `math` or unset. Unset is the case that matters most,
+     * because `math` is the default and an operator who never chose it never read why
+     * they might not want it. One finding for all of them, since the advice is the same.
+     *
+     * A warning, not an error: on a rule meant only to slow the laziest crawlers, it is a
+     * reasonable choice. Not reported when nothing challenges, because then the provider
+     * is never asked.
+     *
+     * @param array<string, mixed> $config
+     *   The loaded configuration, for its `challenge:` section.
+     * @param array<int, array<string, mixed>> $plugins
+     *   The declared rules.
+     *
+     * @return array<int, Diagnosis>
+     *   Findings.
+     */
+    private function checkMathProvider(array $config, array $plugins): array
+    {
+        $challenge = is_array($config['challenge'] ?? null) ? $config['challenge'] : [];
+        $declared = $challenge['provider'] ?? null;
+        $default = is_string($declared) && $declared !== '' ? $declared : 'math';
+
+        $rules = [];
+        foreach ($plugins as $plugin) {
+            if (($plugin['response'] ?? 'block') !== 'challenge') {
+                continue;
+            }
+
+            $metadata = is_array($plugin['metadata'] ?? null) ? $plugin['metadata'] : [];
+            $provider = $metadata['challenge_provider'] ?? null;
+            $provider = is_string($provider) && $provider !== '' ? $provider : $default;
+
+            if ($provider === 'math' || ltrim($provider, '\\') === MathChallengeProvider::class) {
+                $rules[] = '"' . $this->nameOf($plugin) . '"';
+            }
+        }
+
+        if ($rules === []) {
+            return [];
+        }
+
+        return [Diagnosis::warning(
+            sprintf(
+                'The math challenge only stops clients that do not read the page: %s',
+                implode(', ', $rules)
+            ),
+            'The question is in the page, so a script that reads it and adds two numbers passes. '
+            . ($declared === null || $declared === ''
+                ? '`math` is the provider when `challenge.provider` is not set. '
+                : '')
+            . 'Use `altcha` for a challenge that costs a bot real work with no third party involved: '
+            . 'set `challenge.provider: altcha`, or `metadata.challenge_provider: altcha` on the rule.',
+            'plugins/challenges.md#built-in-providers'
+        )];
     }
 
     /**
