@@ -780,12 +780,15 @@ class ConfigLinter
             if (!is_array($rules)) {
                 continue;
             }
+
             if ($rules === []) {
                 continue;
             }
+
             if (!array_is_list($rules)) {
                 continue;
             }
+
             if ($this->knownVariablesOf($class) === []) {
                 continue;
             }
