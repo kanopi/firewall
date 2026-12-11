@@ -1382,7 +1382,9 @@ class ConfigLinterTest extends AbstractTestCase
             'a disabled block' => [['config' => $search], ['config' => $headless, 'enable' => false]],
             'a challenge in log mode' => [['config' => $search, 'metadata' => ['mode' => 'log']], ['config' => $headless]],
             'a block in log mode' => [['config' => $search], ['config' => $headless, 'metadata' => ['mode' => 'LOG ']]],
-            'a redirect rather than a block' => [['config' => $search], ['config' => $headless, 'response' => 'redirect']],
+            'a redirect rather than a block, behind a challenge' => [['config' => $search], ['config' => $headless, 'response' => 'redirect']],
+            'a mark rather than a challenge' => [['config' => $search, 'response' => 'mark'], ['config' => $headless]],
+            'a record rather than a challenge' => [['config' => $search, 'response' => 'record'], ['config' => $headless]],
             'a block whose config is not a rule list' => [
                 ['config' => $search],
                 ['config' => ['203.0.113.9'], 'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class],
@@ -1402,6 +1404,61 @@ class ConfigLinterTest extends AbstractTestCase
         $this->assertSame([], $this->overlaps([
             array_replace($this->bucketRule('search', 'challenge', []), $challenge),
             array_replace($this->bucketRule('headless', 'block', []), $block),
+        ]));
+    }
+
+    /**
+     * A redirect hides a block the same way, with its own advice (#501).
+     */
+    public function testARedirectServedInsteadOfABlockIsReported(): void
+    {
+        $findings = array_values(array_filter(
+            $this->lint([
+                'global' => ['mode' => 'block'],
+                'plugins' => [
+                    $this->bucketRule('old-blog', 'redirect', ['path@starts_with:/blog'], ['metadata' => ['redirect_to' => '/news']]),
+                    $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+                    $this->bucketRule('admin', 'block', ['path@starts_with:/admin']),
+                ],
+            ]),
+            static fn(Diagnosis $d): bool => str_contains($d->title, 'is served instead of block')
+        ));
+
+        $this->assertCount(1, $findings);
+        $this->assertSame('Redirect rule "old-blog" is served instead of block rule "headless" for requests matching both', $findings[0]->title);
+        $this->assertStringContainsString('`metadata.redirect_to` rather than refused', (string) $findings[0]->detail);
+        $this->assertStringContainsString('#a-redirect-rule-beats-a-block-rule-on-the-same-request', (string) $findings[0]->reference);
+    }
+
+    /**
+     * A challenge and a redirect each report their own hidden blocks.
+     */
+    public function testChallengeAndRedirectAreReportedSeparately(): void
+    {
+        $this->assertSame(
+            [
+                'Challenge rule "search" is served instead of block rule "headless" for requests matching both',
+                'Redirect rule "old-blog" is served instead of block rule "headless" for requests matching both',
+            ],
+            $this->overlaps([
+                $this->bucketRule('old-blog', 'redirect', ['path@starts_with:/blog'], ['metadata' => ['redirect_to' => '/news']]),
+                $this->bucketRule('search', 'challenge', ['path@starts_with:/search']),
+                $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+            ])
+        );
+    }
+
+    /**
+     * The suggested fix silences a redirect too.
+     */
+    public function testTheSuggestedFixIsQuietForARedirect(): void
+    {
+        $this->assertSame([], $this->overlaps([
+            $this->bucketRule('old-blog', 'redirect', [['type' => 'AND', 'rules' => [
+                'path@starts_with:/blog',
+                '!header.user-agent@contains:Lightpanda',
+            ]]], ['metadata' => ['redirect_to' => '/news']]),
+            $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
         ]));
     }
 

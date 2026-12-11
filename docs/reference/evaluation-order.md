@@ -91,6 +91,21 @@ Solving a challenge attests "I am human". It does not attest "I am allowed every
 block rules still run afterwards. A token is also only worth the provider it was earned
 against — a `math` token does not satisfy a `turnstile` rule.
 
+### A redirect rule beats a block rule on the same request
+
+The redirect bucket runs at step 9, before the block bucket at step 10, and a redirect ends
+the request. So a request matching a redirect rule **and** a block rule is sent to
+`metadata.redirect_to` with a 30x instead of refused. Nothing is written to the block list
+unless the redirect sets `metadata.record: true`. No weight changes this.
+
+The fix is the same as for a challenge, below: add the block's condition, negated, to the
+redirect rule **in a `type: AND` group**, or bound the redirect so the two cannot both match.
+The linter reports each redirect rule that can match a request a block rule also matches.
+
+A challenge in front of a redirect is not reported. A solved challenge skips the challenge
+bucket, so the visitor still reaches the redirect afterwards; challenging before redirecting
+is usually the point.
+
 ### A challenge rule beats a block rule on the same request
 
 The challenge bucket runs at step 8 and the block bucket at step 10, so a request that matches
