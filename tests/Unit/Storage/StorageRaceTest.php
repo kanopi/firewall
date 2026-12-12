@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Kanopi\Firewall\Tests\Unit\Storage;
 
+use Doctrine\DBAL\Driver\PDO\Exception as PdoDriverException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Kanopi\Firewall\Logging\LoggingFactory;
 use Kanopi\Firewall\Storage\AtomicAddInterface;
 use Kanopi\Firewall\Storage\DatabaseStorage;
@@ -250,6 +252,53 @@ final class StorageRaceTest extends AbstractTestCase
 
         $this->assertTrue((new FileStorage($config))->add('k', ['n' => 1], 60));
         $this->assertFalse((new FileStorage($config))->add('k', ['n' => 2], 60));
+    }
+
+    /**
+     * A database whose claim loses a deadlock this many times, then behaves.
+     */
+    private function deadlockingDatabase(int $deadlocks): DatabaseStorage
+    {
+        return new class ($deadlocks, ['connection' => ['driver' => 'pdo_sqlite', 'path' => $this->path('.sqlite')]]) extends DatabaseStorage {
+            /**
+             * @param array<string, mixed> $config
+             */
+            public function __construct(public int $deadlocks, array $config)
+            {
+                parent::__construct($config);
+            }
+
+            protected function claim(string $key, array $data): bool
+            {
+                if ($this->deadlocks-- > 0) {
+                    throw new DeadlockException(PdoDriverException::new(new \PDOException('Deadlock found when trying to get lock')), null);
+                }
+
+                return parent::claim($key, $data);
+            }
+        };
+    }
+
+    /**
+     * A claim that loses a deadlock is asked again, not answered "unknown" (#515).
+     *
+     * One caller deleting an expired row while others wait to insert the same key
+     * is InnoDB's documented three-session deadlock. Eight processes racing for an
+     * expired row on MariaDB got a NULL about one run in twenty-five.
+     */
+    public function testADatabaseClaimThatLosesADeadlockIsAskedAgain(): void
+    {
+        $this->assertTrue($this->deadlockingDatabase(2)->add('k', ['n' => 1], 60));
+        $this->assertSame([], $this->errors());
+    }
+
+    /**
+     * A claim that keeps losing gives up, and says it could not tell.
+     */
+    public function testADatabaseClaimThatKeepsLosingDeadlocksIsUnknown(): void
+    {
+        $this->assertNull($this->deadlockingDatabase(3)->add('k', ['n' => 1], 60));
+        $this->assertContains('Failed to add value to database storage', $this->errors());
     }
 
     /**

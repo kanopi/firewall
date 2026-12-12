@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Kanopi\Firewall\Storage;
 
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
@@ -29,6 +30,11 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
 {
     use AddressMatchTrait;
     use DatabaseTrait;
+
+    /**
+     * How many times `add()` tries a claim that keeps losing a deadlock.
+     */
+    private const DEADLOCK_ATTEMPTS = 3;
 
     /**
      * Whether `add()` claims with `ON CONFLICT DO NOTHING`; NULL until asked.
@@ -200,20 +206,23 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
         try {
             $data = $this->storageRow($key, $value, $expire);
 
-            if ($this->insertIfAbsent($data)) {
-                return true;
+            for ($attempt = 1;; $attempt++) {
+                try {
+                    return $this->claim($key, $data);
+                } catch (DeadlockException $deadlockException) {
+                    // InnoDB's documented three-session deadlock: one caller
+                    // deletes an expired row while others wait to insert the
+                    // same key, and when the delete commits, two of the waiters
+                    // deadlock. The victim's statement is rolled back, so asking
+                    // again gives the real answer, where the exception used to
+                    // make this NULL. Eight processes racing for one expired
+                    // row on MariaDB got a NULL about one run in twenty-five
+                    // (#515).
+                    if ($attempt >= self::DEADLOCK_ATTEMPTS) {
+                        throw $deadlockException;
+                    }
+                }
             }
-
-            $freed = $this->connection->createQueryBuilder()
-                ->delete($this->config['storage_table'])
-                ->where('remote_address = :remote_address')
-                ->andWhere('expire > 0')
-                ->andWhere('expire < :now')
-                ->setParameter('remote_address', $key)
-                ->setParameter('now', time())
-                ->executeStatement();
-
-            return $freed > 0 && $this->insertIfAbsent($data);
         } catch (\Exception $exception) {
             $this->getLogger()->error('Failed to add value to database storage', [
                 'key' => $key,
@@ -223,6 +232,39 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
 
             return null;
         }
+    }
+
+    /**
+     * Take a key: insert, or replace a row that has expired.
+     *
+     * Every statement commits on its own, so a caller may run this again after
+     * a deadlock without having changed anything it would need to undo.
+     *
+     * @param array<string, mixed> $data
+     *   A row from `storageRow()`.
+     *
+     * @return bool
+     *   TRUE when this call took the key, FALSE when a live row holds it.
+     *
+     * @phpstan-impure
+     *   It writes: a second call for the same row answers differently.
+     */
+    protected function claim(string $key, array $data): bool
+    {
+        if ($this->insertIfAbsent($data)) {
+            return true;
+        }
+
+        $freed = $this->connection->createQueryBuilder()
+            ->delete($this->config['storage_table'])
+            ->where('remote_address = :remote_address')
+            ->andWhere('expire > 0')
+            ->andWhere('expire < :now')
+            ->setParameter('remote_address', $key)
+            ->setParameter('now', time())
+            ->executeStatement();
+
+        return $freed > 0 && $this->insertIfAbsent($data);
     }
 
     /**
