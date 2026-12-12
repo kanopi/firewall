@@ -284,6 +284,65 @@ final class StorageRaceTest extends AbstractTestCase
     }
 
     /**
+     * The mirror of a won add() records no offense locally (#510).
+     *
+     * It used `set()`, which on every built-in store but the database also
+     * records an offense, so each spent challenge solution counted as one.
+     */
+    #[DataProvider('localStores')]
+    public function testSharedStorageMirrorRecordsNoOffense(string $kind): void
+    {
+        $local = $kind === 'file'
+            ? new FileStorage(['storage_file' => $this->path('.data')])
+            : new InMemoryStorage();
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['consumed_at' => time()], 60));
+
+        $this->assertArrayHasKey('consumed_at', $local->get('fw_challenge_solution:abc'), 'Still mirrored');
+        $this->assertSame(0, $local->countOffenses('fw_challenge_solution:abc'));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function localStores(): array
+    {
+        return ['in memory' => ['memory'], 'file' => ['file']];
+    }
+
+    /**
+     * A stale local copy is replaced by the mirror, as `set()` replaced it.
+     *
+     * The share has just said the key was free, so whatever the local store
+     * still holds under it is older than the fleet's answer.
+     */
+    public function testSharedStorageMirrorReplacesAStaleLocalCopy(): void
+    {
+        $local = new InMemoryStorage();
+        $local->add('k', ['n' => 'stale'], 60);
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('k', ['n' => 'fresh'], 60));
+
+        $this->assertSame(['n' => 'fresh'], $local->get('k'));
+        $this->assertSame(0, $local->countOffenses('k'));
+    }
+
+    /**
+     * A local store without add() is mirrored with set(), its only write.
+     */
+    public function testSharedStorageMirrorsWithSetWhenTheLocalStoreCannotAdd(): void
+    {
+        $local = new NonQueryableStorage();
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('k', ['n' => 1], 60));
+
+        $this->assertSame(1, $local->get('k')['n']);
+    }
+
+    /**
      * Shared storage over a backend that cannot add answers "unknown".
      */
     public function testSharedStorageOverANonAtomicBackendCannotTell(): void
