@@ -25,6 +25,34 @@ else that leaves the matched traffic identical.
 
 ---
 
+## Not a version: every rule is named
+
+**2.40.0**: every rule in a shipped preset now has a `metadata.name` (#512). Matched traffic is
+unchanged, so no Preset-Version moves, as the rules above say. What changes is what the rule
+is **called**: the log's `plugin_name`, the `rule` label on decision metrics, lint and doctor
+findings, and `{{block.rule}}` on a block page that uses it.
+
+| Preset | Was called | Now called |
+|---|---|---|
+| `ai-answer-engines.yml` | `Url` | `ai-answer-engines` |
+| `ai-crawlers.yml` | `Url` | `ai-crawlers` |
+| `ai-crawlers-challenge.yml` | `Url` | `ai-crawlers-challenge` |
+| `drupal.yml` | `Url` | `drupal` |
+| `drupal-admin.yml` | `Url` | `drupal-admin` |
+| `malicious-requests.yml` | `VulnerabilityScore` | `malicious-requests` |
+| `malicious-urls.yml` | `Url` | `malicious-urls` |
+| `rate-limiting.yml` | `RateLimit` | `rate-limiting` |
+| `search-bots.yml` | `Url` | `search-bots` |
+| `wordpress.yml` | `Url` | `wordpress` |
+
+`honeypot.yml` and `headless-browsers.yml` were already named. The `example-*` files' rules are
+named too, as an example to copy.
+
+If a dashboard, alert or log query filters on `plugin_name = 'Url'` (or the metric's `rule`
+label) to find preset traffic, change it to the new names. Rows logged before the upgrade keep
+the old value. A rule of your own with one of these names now draws the linter's "Two rules are
+named" warning; rename yours.
+
 ## Version 2
 
 **2026-09-30**: WordPress's rules match wherever WordPress is installed (#420).

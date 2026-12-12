@@ -1,5 +1,7 @@
 # Available Presets
 
+Every rule in a shipped preset carries a `metadata.name`, so lint findings, doctor output, metrics and the log's `plugin_name` say which preset a rule came from. A rule set's single rule is named after its file without `.yml` (`ai-crawlers`, `wordpress`, `malicious-requests`, and so on). Before 2.40.0 only `honeypot` and `headless-browsers` were named, and the rest were logged by plugin class (`Url`, `VulnerabilityScore`, `RateLimit`).
+
 ## Honeypot
 
 `honeypot.yml` — paths no legitimate client has any reason to fetch: private keys,

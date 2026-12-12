@@ -30,6 +30,8 @@ plugins:
     response: block
     weight: -100
     enable: true
+    metadata:
+      name: drupal-admin
     config:
       # =====================================================================
       # Administrative Interface
