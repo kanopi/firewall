@@ -244,10 +244,37 @@ class SharedStorage extends AbstractStorageBase implements AtomicAddInterface
         $added = $storage->add($key, $value, $expire);
 
         if ($added === true && $storage !== $this->local) {
-            $this->local->set($key, $value, $expire);
+            $this->mirrorAdd($key, $value, $expire);
         }
 
         return $added;
+    }
+
+    /**
+     * Copy a won `add()` into the local store.
+     *
+     * Not with `set()`: on every built-in store but the database, `set()` also
+     * records an offense for the key, so each spent challenge solution counted
+     * as one locally (#510). `add()` records none. A live local copy left over
+     * from before is stale -- the share has just said the key was free -- so it
+     * is replaced, as `set()` would have.
+     *
+     * @param array<string, mixed> $value
+     *   What was stored on the share.
+     */
+    private function mirrorAdd(string $key, array $value, int $expire): void
+    {
+        // A third-party local store without `add()` has no write but `set()`.
+        if (!$this->local instanceof AtomicAddInterface) {
+            $this->local->set($key, $value, $expire);
+
+            return;
+        }
+
+        if ($this->local->add($key, $value, $expire) === false) {
+            $this->local->delete($key);
+            $this->local->add($key, $value, $expire);
+        }
     }
 
     /**
