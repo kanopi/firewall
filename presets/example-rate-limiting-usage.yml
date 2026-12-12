@@ -15,6 +15,7 @@ plugins:
   - plugin: "Kanopi\\Firewall\\Plugins\\RateLimit"
     response: block
     metadata:
+      name: rate-limiting-redis
       storage:
         type: Kanopi\Firewall\RateLimitStorage\RedisRateLimitStorage
         config:

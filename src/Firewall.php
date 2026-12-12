@@ -14,6 +14,7 @@ namespace Kanopi\Firewall;
 use Kanopi\Firewall\Challenge\ChallengePage;
 use Kanopi\Firewall\Challenge\ChallengeProviderAwareInterface;
 use Kanopi\Firewall\Challenge\ChallengeProviderInterface;
+use Kanopi\Firewall\Challenge\AttemptLimitedSolutionInterface;
 use Kanopi\Firewall\Challenge\ChallengeProviderRegistry;
 use Kanopi\Firewall\Challenge\PassRevocationList;
 use Kanopi\Firewall\Challenge\TokenManager;
@@ -499,6 +500,7 @@ final class Firewall
             'provider' => 'math',
             'secret' => '',
             'cookie_name' => 'fw_challenge_pass',
+            'cookie_path' => '/',
             'header_name' => 'X-Firewall-Challenge',
             'path' => '/_firewall/challenge',
             'provider_options' => [],
@@ -522,6 +524,8 @@ final class Firewall
                 . 'pass tokens can be HMAC-signed.'
             );
         }
+
+        $challengeConfig['cookie_path'] = self::challengeCookiePath($challengeConfig['cookie_path'] ?? '/');
 
         // Refused here rather than left for the page to drop, so a typo in a
         // key, or CSS that would break out of the style block, is found at
@@ -566,6 +570,49 @@ final class Firewall
             $challengeConfig,
             $challengeProviderRegistry,
         ];
+    }
+
+    /**
+     * Read `challenge.cookie_path`, refusing one a browser could not use (#514).
+     *
+     * A path the browser would ignore, or that `setcookie()` would throw on, is
+     * found at deploy rather than by the first visitor who solves a challenge.
+     *
+     * @param mixed $path
+     *   The configured value.
+     *
+     * @return string
+     *   The path, without a trailing slash unless it is `/`.
+     *
+     * @throws ConfigurationException
+     *   When it is not a string starting with `/`, or holds a character a
+     *   cookie path cannot.
+     */
+    public static function challengeCookiePath(mixed $path): string
+    {
+        if (!is_string($path) || !str_starts_with($path, '/') || strpbrk($path, ",; \t\r\n\v\f") !== false) {
+            throw new ConfigurationException(
+                '`challenge.cookie_path` must be a path starting with `/`, with no spaces, commas or '
+                . 'semicolons, such as `/search`. Leave it out for `/`, the whole site.'
+            );
+        }
+
+        return $path === '/' ? '/' : rtrim($path, '/');
+    }
+
+    /**
+     * Whether a browser sends a cookie scoped to `$cookiePath` with a request for `$path`.
+     *
+     * RFC 6265 section 5.1.4: the same path, or one under it on a `/` boundary,
+     * so `/search` covers `/search` and `/search/x` and not `/searching`.
+     */
+    private function cookiePathMatches(string $path, string $cookiePath): bool
+    {
+        if ($cookiePath === '/' || $path === $cookiePath) {
+            return true;
+        }
+
+        return str_starts_with($path, $cookiePath . '/');
     }
 
     /**
@@ -2136,11 +2183,18 @@ final class Firewall
         // quietly verified by the default provider: the field is signed, so
         // a bad one is either tampering or a firewall whose config changed
         // under a rendered page, and neither should mint a token.
-        $valid = $challengeProvider instanceof ChallengeProviderInterface
-            && $challengeProvider->verifySolution($request);
-        $reason = $challengeProvider instanceof ChallengeProviderInterface
-            ? 'invalid_solution'
-            : 'unknown_provider';
+        $valid = false;
+        $reason = 'unknown_provider';
+
+        if ($challengeProvider instanceof ChallengeProviderInterface) {
+            // Counted before the answer is checked, so a guess that is refused
+            // here is never checked at all, and a right answer after the cap is
+            // refused like a wrong one (#511).
+            $reason = $this->claimSolutionAttempt($request, $challengeProvider)
+                ? 'invalid_solution'
+                : 'too_many_attempts';
+            $valid = $reason === 'invalid_solution' && $challengeProvider->verifySolution($request);
+        }
 
         // A stateless verify accepts the same payload every time it is
         // posted. For providers that opt in, burn the solution here so the
@@ -2328,12 +2382,14 @@ final class Firewall
 
         $this->announce(new ChallengeSolved($request, $providerName, $ttl));
 
+        $cookiePath = $this->passCookiePath($request, $redirect);
+
         if ($this->firewallMode === FirewallMode::Exception) {
-            throw new ChallengeSolvedException($token, $redirect);
+            throw new ChallengeSolvedException($token, $redirect, null, $cookiePath);
         }
 
         // @codeCoverageIgnoreStart
-        $this->setPassTokenCookie($token, $ttl);
+        $this->setPassTokenCookie($token, $ttl, $cookiePath);
 
         // Carries a pass token and its cookie, which a cache must never hand
         // to anybody else.
@@ -2529,8 +2585,7 @@ final class Firewall
      * Record a single-use solution, refusing one that was already spent.
      *
      * Only applies to providers implementing SingleUseSolutionInterface;
-     * everything else is waved through, so custom providers and the math
-     * provider are unaffected.
+     * everything else is waved through, so custom providers are unaffected.
      *
      * Spending is one atomic step on any storage implementing
      * `AtomicAddInterface`, which every built-in backend does: of two
@@ -2599,6 +2654,67 @@ final class Firewall
         $this->storage->set($key, $record, $ttl);
 
         return true;
+    }
+
+    /**
+     * Count one answer to a guessable challenge, refusing it past the cap (#511).
+     *
+     * Only applies to providers implementing `AttemptLimitedSolutionInterface`;
+     * everything else is waved through, as in `consumeSingleUseSolution()`.
+     *
+     * Each answer claims the first free numbered slot for its challenge, one
+     * `add()` per slot, so of any number of answers posted at once exactly
+     * `getMaxAttempts()` get a slot and are checked. A single counter read and
+     * then written would let a burst of guesses all read "under the cap" and
+     * all be checked, which is the brute force this exists to stop.
+     *
+     * A storage without `add()`, or one that cannot be asked right now, gets an
+     * existence check then a write per slot. That can let a burst through, but
+     * still caps guesses sent one after another, and an outage does not refuse
+     * every visitor.
+     *
+     * @param Request $request
+     *   The POST carrying the answer.
+     * @param ChallengeProviderInterface $challengeProvider
+     *   The provider about to check it.
+     *
+     * @return bool
+     *   TRUE when the answer may be checked, FALSE when the challenge has had
+     *   all the answers it accepts.
+     */
+    protected function claimSolutionAttempt(Request $request, ChallengeProviderInterface $challengeProvider): bool
+    {
+        if (!$challengeProvider instanceof AttemptLimitedSolutionInterface) {
+            return true;
+        }
+
+        $receipt = $challengeProvider->getAttemptReceipt($request);
+        if ($receipt === null) {
+            return true;
+        }
+
+        // Hashed so the raw challenge value never lands in the store.
+        $prefix = 'fw_challenge_attempt:' . hash('sha256', $receipt['id']) . ':';
+        $ttl = max(1, $receipt['expires'] - time());
+        $record = ['attempted_at' => time()];
+
+        for ($slot = 1; $slot <= $challengeProvider->getMaxAttempts(); ++$slot) {
+            $added = $this->storage instanceof AtomicAddInterface
+                ? $this->storage->add($prefix . $slot, $record, $ttl)
+                : null;
+
+            if ($added === true) {
+                return true;
+            }
+
+            if ($added === null && !$this->storage->exists($prefix . $slot)) {
+                $this->storage->set($prefix . $slot, $record, $ttl);
+
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -3111,11 +3227,55 @@ final class Firewall
     }
 
     /**
+     * The path to scope a new pass cookie to (#514).
+     *
+     * `challenge.cookie_path`, so the browser sends the pass only where it is
+     * needed. On a CDN that keys its cache on the cookie (Pantheon's
+     * `STYXKEY_`), a pass sent with every page gives each passed visitor their
+     * own copy of every page: cache misses, on the sites that turned challenges
+     * on to cut origin load.
+     *
+     * The visitor is about to be sent back to `$redirect`, the page that was
+     * challenged. If that page is outside the configured path, a pass scoped to
+     * it would never come back there, and the visitor would be challenged
+     * again on every request. So the pass is set for `/` instead, as it was
+     * before this option existed, and a warning names the page, so the
+     * operator can widen the path or narrow the rule.
+     *
+     * @param Request $request
+     *   The submission, for the log context.
+     * @param string $redirect
+     *   Where the visitor goes next, already sanitized: a root-relative URL.
+     *
+     * @return string
+     *   The cookie path.
+     */
+    private function passCookiePath(Request $request, string $redirect): string
+    {
+        $configured = (string) ($this->challengeConfig['cookie_path'] ?? '/');
+
+        // The path part only, read without parse_url(), which reads
+        // `/wiki/Talk:1` as a port (see sanitizeRedirect()).
+        $path = substr($redirect, 0, strcspn($redirect, '?#'));
+
+        if ($this->cookiePathMatches($path, $configured)) {
+            return $configured;
+        }
+
+        $this->getLogger()->warning('Pass cookie set for the whole site: the challenged page is outside challenge.cookie_path', $this->getContext($request, [
+            'cookie_path' => $configured,
+            'redirect' => $redirect,
+        ]));
+
+        return '/';
+    }
+
+    /**
      * Set the pass-token cookie with conservative defaults.
      *
      * @codeCoverageIgnore
      */
-    protected function setPassTokenCookie(string $token, int $ttl): void
+    protected function setPassTokenCookie(string $token, int $ttl, string $path = '/'): void
     {
         $cookieName = (string) ($this->challengeConfig['cookie_name'] ?? '');
         if ($cookieName === '' || headers_sent()) {
@@ -3124,7 +3284,7 @@ final class Firewall
 
         setcookie($cookieName, $token, [
             'expires' => time() + $ttl,
-            'path' => '/',
+            'path' => $path,
             'secure' => true,
             'httponly' => true,
             'samesite' => 'Strict',

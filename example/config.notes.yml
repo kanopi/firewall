@@ -77,6 +77,9 @@ challenge:
   # Kanopi\Firewall\Challenge\ChallengeProviderInterface.
   #   math      — "What is A + B?" with single-digit operands. Low-friction
   #               proof-of-effort, no JS bundle, no external script load.
+  #               Stops only clients that do not read the page. Each
+  #               question is single-use and takes provider_options
+  #               .max_attempts answers (default 3) before it is refused.
   #   altcha    — Embeds the ALTCHA v2 widget with a pre-computed challenge.
   #               The browser brute-forces SHA-256(salt + N) == challenge;
   #               challenge is HMAC-signed with `secret`. Privacy-respecting,
@@ -127,6 +130,11 @@ challenge:
   # -- a plugin-named provider gets nothing rather than another service's
   # keys, since Turnstile's secret_key reaching reCAPTCHA would look
   # configured right up until Google rejected every solution.
+  #
+  # math accepts:
+  #   max_attempts     — Answers one question takes, right or wrong, before
+  #                      the next is refused without being checked. A whole
+  #                      number from 1 to 20; default 3. Counted in storage.
   #
   # altcha accepts:
   #   widget_src       — URL of the ALTCHA widget bundle. Defaults to an
@@ -239,6 +247,13 @@ challenge:
   # Cookie that carries the pass token (HttpOnly; Secure; SameSite=Strict).
   # Set to "" to disable the cookie delivery path.
   cookie_name: fw_challenge_pass
+  # Path the pass cookie is sent under. `/`, the whole site, by default. A CDN
+  # that keys its cache on the cookie (Pantheon's STYXKEY_ cookies) gives every
+  # passed visitor their own copy of every page the cookie reaches, so set this
+  # to where your challenge rules are, e.g. /search. It must cover every
+  # challenged page: a pass earned on a page outside it is set for `/` instead,
+  # with a warning in the log. See docs/plugins/challenges.md.
+  cookie_path: /
   # Custom request header that SPA callers can send with the same pass token
   # (read back from localStorage after a successful challenge). Set to "" to
   # disable the localStorage / header delivery path.

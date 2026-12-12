@@ -29,13 +29,18 @@ plugins: []
 #   path:        URL the interstitial form POSTs to.
 #   cookie_name: Cookie that carries the pass token after a successful
 #                challenge. Set to "" to disable the cookie delivery path.
+#   cookie_path: Path the pass cookie is sent under; default "/". Set it to
+#                where your challenge rules are when a CDN keys its cache on
+#                the cookie (Pantheon's STYXKEY_). Must cover every
+#                challenged page.
 #   header_name: Header the interstitial JS stashes in localStorage and
 #                that SPA callers send on subsequent XHRs. Set to "" to
 #                disable the localStorage delivery path.
 #   provider_options:
 #                Optional per-provider settings forwarded to the provider
-#                constructor. `altcha` accepts `widget_src` and
-#                `widget_integrity`; `turnstile` and `recaptcha` REQUIRE
+#                constructor. `math` accepts `max_attempts` (answers one
+#                question takes before it is refused; 1 to 20, default 3).
+#                `altcha` accepts `widget_src` and `widget_integrity`; `turnstile` and `recaptcha` REQUIRE
 #                `site_key` and `secret_key`, and `recaptcha` also takes
 #                `version` (v2 or v3). See example/config.notes.yml.
 #                Written flat, these belong to `provider` above. Once a

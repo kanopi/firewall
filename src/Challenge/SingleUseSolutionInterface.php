@@ -31,10 +31,9 @@ use Symfony\Component\HttpFoundation\Request;
  * This is deliberately separate from `ChallengeProviderInterface` so that
  * existing custom providers keep working untouched, and because it is not
  * universally applicable: a provider whose solutions are not unique per
- * render cannot use it. `MathChallengeProvider` is exactly that case —
- * its signed state is `answer|expiry`, and with only nine possible answers
- * two visitors served in the same second routinely share one, so treating
- * that value as single-use would reject legitimate solvers.
+ * render cannot use it, because spending one visitor's solution would refuse
+ * another's. `MathChallengeProvider` was that case until #511, when its state
+ * gained a random salt per render.
  */
 interface SingleUseSolutionInterface
 {

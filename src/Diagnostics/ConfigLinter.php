@@ -13,6 +13,8 @@ namespace Kanopi\Firewall\Diagnostics;
 
 use Kanopi\Firewall\Challenge\ChallengePage;
 use Kanopi\Firewall\Challenge\MathChallengeProvider;
+use Kanopi\Firewall\Exception\ConfigurationException;
+use Kanopi\Firewall\Firewall;
 use Kanopi\Firewall\Page\BlockPage;
 use Kanopi\Firewall\Plugins\IpAddress;
 use Kanopi\Firewall\Plugins\PluginInterface;
@@ -199,7 +201,13 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
-        if (array_filter($findings, static fn(Diagnosis $diagnosis): bool => $diagnosis->status !== Diagnosis::OK) === []) {
+        // A notice is not a problem with the rules, so it leaves this line in.
+        $problems = array_filter(
+            $findings,
+            static fn(Diagnosis $diagnosis): bool => !in_array($diagnosis->status, [Diagnosis::OK, Diagnosis::NOTICE], true)
+        );
+
+        if ($problems === []) {
             $findings[] = Diagnosis::ok(
                 sprintf('%d rule%s inspected', count($plugins), count($plugins) === 1 ? '' : 's'),
                 'Nothing that cannot match, nothing unreachable, no duplicate names'
@@ -772,9 +780,13 @@ class ConfigLinter
      * reason about -- two regexes, `#all` -- counts as no overlap, so the error is a
      * missed overlap rather than an invented one.
      *
-     * A challenge in front of a redirect is not reported. A solved challenge skips
+     * A challenge in front of a redirect is not a warning. A solved challenge skips
      * the challenge bucket, so the visitor still reaches the redirect: "prove you
      * are a person, then go there" is a common intent, not a rule that never runs.
+     * It is a **notice**, though (#513): a later release runs the redirect bucket
+     * before the challenge bucket, and then those requests are redirected without a
+     * challenge. Same comparison, one notice per challenge rule naming every
+     * redirect rule it runs in front of.
      *
      * Every rule must be a rule list the linter can read, enabled, and enforcing: a
      * `mode: log` rule serves nothing. One finding per earlier rule, naming every
@@ -843,6 +855,36 @@ class ConfigLinter
                         : 'reference/evaluation-order.md#a-redirect-rule-beats-a-block-rule-on-the-same-request'
                 );
             }
+        }
+
+        foreach ($earlier['challenge'] as [$rule, $matcher]) {
+            $redirects = [];
+
+            foreach ($earlier['redirect'] as [$redirect, $redirectMatcher]) {
+                if ($this->canBothMatch($rule, $matcher, $redirect, $redirectMatcher)) {
+                    $redirects[] = '"' . $this->nameOf($redirect) . '"';
+                }
+            }
+
+            if ($redirects === []) {
+                continue;
+            }
+
+            $findings[] = Diagnosis::notice(
+                sprintf(
+                    'Challenge rule "%s" runs before redirect rule%s %s for requests matching both; a later release reverses that',
+                    $this->nameOf($rule),
+                    count($redirects) === 1 ? '' : 's',
+                    implode(', ', $redirects)
+                ),
+                'Today those requests are challenged, and a visitor who passes is then redirected. A later release '
+                . 'runs redirect rules before challenge rules, so they will be redirected without a challenge. If '
+                . 'that is what you want, there is nothing to do. To keep a challenge in front of where they end up, '
+                . 'challenge the destination instead: a challenge rule on the path in `metadata.redirect_to` runs '
+                . "after the redirect in either order. To take the new order now, add the redirect's condition, "
+                . 'negated, to the challenge rule in a `type: AND` group.',
+                'reference/evaluation-order.md#a-challenge-rule-runs-before-a-redirect-rule-for-now'
+            );
         }
 
         return $findings;
@@ -1496,7 +1538,7 @@ class ConfigLinter
     {
         $challenge = is_array($config['challenge'] ?? null) ? $config['challenge'] : [];
 
-        return array_map(
+        $findings = array_map(
             static fn(string $problem): Diagnosis => Diagnosis::error(
                 '`challenge.page` cannot be used: ' . $problem,
                 'The firewall refuses to start with it while any rule uses `response: challenge`.',
@@ -1504,6 +1546,21 @@ class ConfigLinter
             ),
             ChallengePage::problems($challenge['page'] ?? null)
         );
+
+        // Checked the way the firewall checks it at startup (#514).
+        if (array_key_exists('cookie_path', $challenge)) {
+            try {
+                Firewall::challengeCookiePath($challenge['cookie_path']);
+            } catch (ConfigurationException $configurationException) {
+                $findings[] = Diagnosis::error(
+                    '`challenge.cookie_path` cannot be used',
+                    $configurationException->getMessage() . ' The firewall refuses to start with it while any rule uses `response: challenge`.',
+                    'plugins/challenges.md#where-the-pass-is-sent'
+                );
+            }
+        }
+
+        return $findings;
     }
 
     /**
@@ -1665,19 +1722,67 @@ class ConfigLinter
             return [];
         }
 
-        return [Diagnosis::warning(
+        $options = $this->mathOptions($challenge, $default);
+        $maxAttempts = $options['max_attempts'] ?? MathChallengeProvider::DEFAULT_MAX_ATTEMPTS;
+        $findings = [];
+
+        // The provider refuses to construct with it, so the firewall would not
+        // start. Said here too, so it is found before the deploy (#511).
+        if (!is_int($maxAttempts) || $maxAttempts < 1 || $maxAttempts > MathChallengeProvider::MAX_ATTEMPTS_CEILING) {
+            $findings[] = Diagnosis::error(
+                sprintf(
+                    "The math challenge's `max_attempts` must be a whole number from 1 to %d, got %s",
+                    MathChallengeProvider::MAX_ATTEMPTS_CEILING,
+                    is_scalar($maxAttempts) ? var_export($maxAttempts, true) : get_debug_type($maxAttempts)
+                ),
+                'It is how many answers one question takes before it is refused. Leave it out for the default, '
+                . MathChallengeProvider::DEFAULT_MAX_ATTEMPTS . '. The firewall will not start with this value.',
+                'plugins/challenges.md#built-in-providers'
+            );
+            $maxAttempts = MathChallengeProvider::DEFAULT_MAX_ATTEMPTS;
+        }
+
+        $findings[] = Diagnosis::warning(
             sprintf(
                 'The math challenge only stops clients that do not read the page: %s',
                 implode(', ', $rules)
             ),
             'The question is in the page, so a script that reads it and adds two numbers passes. '
+            . sprintf('Guessing is capped at %d answers per question, which only makes a guesser fetch more pages. ', $maxAttempts)
             . ($declared === null || $declared === ''
                 ? '`math` is the provider when `challenge.provider` is not set. '
                 : '')
             . 'Use `altcha` for a challenge that costs a bot real work with no third party involved: '
             . 'set `challenge.provider: altcha`, or `metadata.challenge_provider: altcha` on the rule.',
             'plugins/challenges.md#built-in-providers'
-        )];
+        );
+
+        return $findings;
+    }
+
+    /**
+     * The math provider's options, read the way `ChallengeProviderRegistry::optionsFor()` reads them.
+     *
+     * A `math:` block wins; otherwise a flat `provider_options` belongs to math
+     * only when math is the default provider.
+     *
+     * @param array<mixed> $challenge
+     *   The `challenge:` section.
+     * @param string $default
+     *   The default provider's name.
+     *
+     * @return array<mixed>
+     *   The options, or an empty array.
+     */
+    private function mathOptions(array $challenge, string $default): array
+    {
+        $options = is_array($challenge['provider_options'] ?? null) ? $challenge['provider_options'] : [];
+
+        if (is_array($options['math'] ?? null)) {
+            return $options['math'];
+        }
+
+        return $default === 'math' || ltrim($default, '\\') === MathChallengeProvider::class ? $options : [];
     }
 
     /**

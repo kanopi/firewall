@@ -147,12 +147,12 @@ class Doctor
      * @param array<int, Diagnosis> $findings
      *   The findings.
      *
-     * @return array{ok: int, warning: int, error: int}
-     *   Counts.
+     * @return array{ok: int, notice: int, warning: int, error: int}
+     *   Counts. `notice` since 2.40.0.
      */
     public static function tally(array $findings): array
     {
-        $tally = [Diagnosis::OK => 0, Diagnosis::WARNING => 0, Diagnosis::ERROR => 0];
+        $tally = [Diagnosis::OK => 0, Diagnosis::NOTICE => 0, Diagnosis::WARNING => 0, Diagnosis::ERROR => 0];
 
         foreach ($findings as $finding) {
             $tally[$finding->status]++;

@@ -19,6 +19,7 @@ use Kanopi\Firewall\Tests\Challenge\LowScoringRecaptchaProvider;
 use Kanopi\Firewall\Tests\Challenge\UnreachableRecaptchaProvider;
 use Kanopi\Firewall\Tests\Challenge\UnreachableTurnstileProvider;
 use Kanopi\Firewall\Traits\FileTrait;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Yaml\Yaml;
@@ -622,6 +623,249 @@ class ChallengeFlowTest extends TestCase
             }
         }
         rmdir($directory);
+    }
+
+    // -------------------------------------------------------------------
+    // challenge.cookie_path (#514)
+    // -------------------------------------------------------------------
+
+    /**
+     * @param mixed $cookiePath
+     *   The value, or NULL to leave the key out.
+     */
+    private function configWithCookiePath(mixed $cookiePath): string
+    {
+        $config = Yaml::parseFile($this->configWithChallenge());
+        if ($cookiePath !== null) {
+            $config['challenge']['cookie_path'] = $cookiePath;
+        }
+
+        return $this->writeConfig($config, 'cookie_path.yml');
+    }
+
+    /**
+     * Solve a challenge and return the exception that carries the pass.
+     */
+    private function solveFor(Firewall $firewall, string $redirect): ChallengeSolvedException
+    {
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $request = Request::create(
+            '/_firewall/challenge',
+            'POST',
+            [
+                MathChallengeProvider::STATE_FIELD => $state,
+                MathChallengeProvider::ANSWER_FIELD => $answer,
+                MathChallengeProvider::REDIRECT_FIELD => $redirect,
+                MathChallengeProvider::TTL_FIELD => '600',
+            ],
+            [],
+            [],
+            ['REMOTE_ADDR' => '10.0.0.50']
+        );
+
+        try {
+            $firewall->evaluate($request);
+        } catch (ChallengeSolvedException $e) {
+            return $e;
+        }
+
+        $this->fail('Expected ChallengeSolvedException');
+    }
+
+    public function testThePassCookieIsForTheWholeSiteByDefault(): void
+    {
+        $firewall = Firewall::create([$this->configWithCookiePath(null)]);
+
+        $this->assertSame('/', $this->solveFor($firewall, '/protected')->getCookiePath());
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: string}>
+     */
+    public static function cookiePathProvider(): array
+    {
+        return [
+            'the path itself' => ['/protected', '/protected', '/protected'],
+            'a page under it' => ['/protected', '/protected/page?x=1#top', '/protected'],
+            'configured with a trailing slash' => ['/protected/', '/protected/page', '/protected'],
+            'a query string on the path itself' => ['/protected', '/protected?x=/y', '/protected'],
+            'a sibling that shares the prefix' => ['/protected', '/protectedness', '/'],
+            'somewhere else' => ['/protected', '/elsewhere', '/'],
+            'the root' => ['/', '/anything', '/'],
+        ];
+    }
+
+    /**
+     * Scoped when the challenged page is under it; the whole site when not.
+     *
+     * A pass scoped away from the page the visitor returns to never comes
+     * back there, and they would be challenged on every request.
+     */
+    #[DataProvider('cookiePathProvider')]
+    public function testThePassCookieIsScopedToCookiePathWhenItCoversThePage(string $configured, string $redirect, string $expected): void
+    {
+        $firewall = Firewall::create([$this->configWithCookiePath($configured)]);
+
+        $this->assertSame($expected, $this->solveFor($firewall, $redirect)->getCookiePath());
+    }
+
+    /**
+     * @return array<string, array{0: mixed}>
+     */
+    public static function invalidCookiePathProvider(): array
+    {
+        return [
+            'not rooted' => ['search'],
+            'empty' => [''],
+            'a number' => [5],
+            'a semicolon' => ['/search;Domain=evil.example'],
+            'a space' => ['/search page'],
+            'a comma' => ['/a,b'],
+            'a newline' => ["/a\nb"],
+        ];
+    }
+
+    #[DataProvider('invalidCookiePathProvider')]
+    public function testAnUnusableCookiePathRefusesToStart(mixed $cookiePath): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('challenge.cookie_path');
+
+        Firewall::create([$this->configWithCookiePath($cookiePath)]);
+    }
+
+    // -------------------------------------------------------------------
+    // Math: single use and an attempt cap (#511)
+    // -------------------------------------------------------------------
+
+    /**
+     * Post one answer to a math state.
+     *
+     * @return bool
+     *   TRUE when it minted a pass, FALSE when it was refused.
+     */
+    private function postMathAnswer(Firewall $firewall, string $state, string $answer, string $ip = '10.0.0.50'): bool
+    {
+        $request = Request::create(
+            '/_firewall/challenge',
+            'POST',
+            [
+                MathChallengeProvider::STATE_FIELD => $state,
+                MathChallengeProvider::ANSWER_FIELD => $answer,
+                MathChallengeProvider::REDIRECT_FIELD => '/protected',
+                MathChallengeProvider::TTL_FIELD => '600',
+            ],
+            [],
+            [],
+            ['REMOTE_ADDR' => $ip]
+        );
+
+        try {
+            $firewall->evaluate($request);
+        } catch (ChallengeSolvedException) {
+            return true;
+        } catch (ChallengeRequiredException) {
+            return false;
+        }
+
+        $this->fail('The submission neither passed nor was refused.');
+    }
+
+    /**
+     * @param array<string, mixed> $providerOptions
+     */
+    private function configWithMathOptions(array $providerOptions): string
+    {
+        $config = Yaml::parseFile($this->configWithChallenge());
+        $config['challenge']['provider_options'] = $providerOptions;
+
+        return $this->writeConfig($config, 'math_options.yml');
+    }
+
+    public function testASolvedMathStateIsRefusedTheSecondTime(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $this->assertTrue($this->postMathAnswer($firewall, $state, $answer));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'A solved math state was accepted twice.');
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer, '203.0.113.5'), 'A solved math state was handed to another client.');
+    }
+
+    public function testTheRightAnswerAfterThreeWrongOnesIsRefused(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+        $wrong = (string) ((int) $answer + 1);
+
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        }
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'The fourth answer to one state was checked.');
+    }
+
+    public function testTheRightAnswerAfterTwoWrongOnesPasses(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+        $wrong = (string) ((int) $answer + 1);
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        $this->assertTrue($this->postMathAnswer($firewall, $state, $answer));
+    }
+
+    /**
+     * Every possible sum against one state no longer finds the answer.
+     */
+    public function testGuessingEverySumAgainstOneStateFails(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $passed = [];
+        foreach (range(2, 18) as $guess) {
+            if ($this->postMathAnswer($firewall, $state, (string) $guess)) {
+                $passed[] = $guess;
+            }
+        }
+
+        // Passes only when the answer is among the first three guesses.
+        $this->assertSame((int) $answer <= 4 ? [(int) $answer] : [], $passed);
+    }
+
+    /**
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public static function mathOptionsShapeProvider(): array
+    {
+        return [
+            'flat, for the default provider' => [['max_attempts' => 1]],
+            'nested under math' => [['math' => ['max_attempts' => 1]]],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    #[DataProvider('mathOptionsShapeProvider')]
+    public function testMaxAttemptsIsReadFromProviderOptions(array $options): void
+    {
+        $firewall = Firewall::create([$this->configWithMathOptions($options)]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, (string) ((int) $answer + 1)));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'max_attempts: 1 allowed a second answer.');
+    }
+
+    public function testAnInvalidMaxAttemptsRefusesToStart(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('max_attempts');
+
+        Firewall::create([$this->configWithMathOptions(['max_attempts' => 0])]);
     }
 
     // -------------------------------------------------------------------

@@ -99,6 +99,7 @@ Rate-limit counters are stored separately, under the RateLimit plugin's own meta
 | `path` | string | `/_firewall/challenge` | The path a submission is **recognised** at, matched against `getPathInfo()` | [Add a Challenge](../how-to/add-a-challenge.md) |
 | `submit_url` | string | `path`, prefixed with the request's base path | Where the interstitial's form POSTs to. Only set it if a proxy rewrites paths | [Add a Challenge](../how-to/add-a-challenge.md#a-host-served-from-a-subdirectory) |
 | `cookie_name` | string | `fw_challenge_pass` | Pass-token cookie; empty disables cookie delivery. On Pantheon, start it with `STYXKEY_` | [Challenges](../plugins/challenges.md) |
+| `cookie_path` | string | `/` | `Path` of the pass cookie, so the browser sends it only under that path. Must cover every challenged page; a pass for a page outside it falls back to `/` | [Where the pass is sent](../plugins/challenges.md#where-the-pass-is-sent) |
 | `header_name` | string | `X-Firewall-Challenge` | Header an SPA can send the token in; empty disables it | [Challenges](../plugins/challenges.md) |
 | `notice` | string or list | *unset* | Plain text shown on every challenge page, above the form | [A notice on the challenge page](../plugins/challenges.md#a-notice-on-the-challenge-page) |
 | `page` | map | *unset* | The page's `lang`, `title`, `heading`, `intro`, `button`, `error_message`, `styles` and `stylesheet`. Startup fails on an unknown key or an unusable value | [Wording, language and styling](../plugins/challenges.md#wording-language-and-styling) |
@@ -106,7 +107,7 @@ Rate-limit counters are stored separately, under the RateLimit plugin's own meta
 | `audience` | string | provider name | `aud` claim, to scope tokens between instances | [Scoping tokens](../plugins/challenges.md#scoping-tokens-across-instances) |
 | `passes_valid_from` | int or date | *unset* | Refuse every pass issued before this moment. One value, no storage | [Withdrawing a pass](../plugins/challenges.md#a-line-in-time-challengepasses_valid_from) |
 | `revocable` | bool | `false` | Consult the per-nonce revocation list, at one storage read per valid pass | [Withdrawing a pass](../plugins/challenges.md#one-pass-challengerevocable) |
-| `provider_options` | map | `[]` | Per-provider settings, keyed by provider name | [Challenges](../plugins/challenges.md) |
+| `provider_options` | map | `[]` | Per-provider settings, keyed by provider name. `math` takes `max_attempts` (1 to 20, default `3`): answers one question accepts before it is refused | [Challenges](../plugins/challenges.md#built-in-providers) |
 
 ## `plugins:` — one entry
 

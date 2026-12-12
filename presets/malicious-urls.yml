@@ -14,6 +14,8 @@ plugins:
     response: block
     weight: -100
     enable: true
+    metadata:
+      name: malicious-urls
     config:
       # =====================================================================
       # Well-Known Directory (ACME/LetsEncrypt, security.txt, etc.)

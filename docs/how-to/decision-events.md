@@ -89,6 +89,11 @@ the block list records a key, not what put it there.
 is a separate fact from the rule now that a rule can name its own provider. Comparing the two
 counts is how you find a challenge that is too hard: served against solved.
 
+`ChallengeFailed::getReason()` says why: `invalid_solution` (a wrong answer), `solution_already_used`
+(a spent solution posted again), `too_many_attempts` (a challenge that had already taken all the
+answers it accepts, so this one was not checked; the math provider's `max_attempts`) or
+`unknown_provider`.
+
 ## Listeners cannot change a verdict
 
 By the time an event is dispatched the decision is made — and in `block` mode the response is

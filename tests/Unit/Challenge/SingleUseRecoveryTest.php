@@ -76,7 +76,8 @@ final class SingleUseRecoveryTest extends AbstractTestCase
      * @var array<string, string>
      */
     private const RECOVERY_EXEMPT = [
-        'math' => 'the signed answer|exp state stays valid, so retyping is a genuine retry',
+        // `math` was exempt until #511: its state stayed valid after a wrong
+        // answer. It now takes `max_attempts` answers and is spent when solved.
     ];
 
     /**
@@ -132,6 +133,8 @@ final class SingleUseRecoveryTest extends AbstractTestCase
                 sprintf('%s records its solutions as single-use — it cannot be exempt.', $name)
             );
         }
+
+        $this->assertArrayNotHasKey('math', self::RECOVERY_EXEMPT, 'math is single-use since #511.');
     }
 
     public function testAltchaFetchesAFreshChallengeRatherThanResettingTheWidget(): void
@@ -164,15 +167,22 @@ final class SingleUseRecoveryTest extends AbstractTestCase
         $this->assertStringContainsString('err.textContent =', $this->recoveryBody($html));
     }
 
-    public function testMathNeedsNoRecoveryBecauseItsStateSurvivesAFailure(): void
+    public function testMathRetriesTheSameQuestionUntilItsAttemptsAreUsed(): void
     {
-        // Scopes the rule. The math challenge signs `answer|exp` into the
-        // form and is not single-use, so a wrong answer leaves the state
-        // valid and retyping is a genuine retry. Reloading it would throw
-        // away a challenge that still works.
+        // A wrong answer leaves the question answerable until it has taken
+        // `max_attempts` answers (#511), so retyping is a genuine retry until
+        // then. After that the page goes back for a new question, since the
+        // firewall refuses this one whatever is typed.
         $provider = self::build('math');
-        $this->assertNotInstanceOf(SingleUseSolutionInterface::class, $provider);
-        $this->assertSame('', $this->recoveryBody($this->render('math')));
+        $this->assertInstanceOf(SingleUseSolutionInterface::class, $provider);
+
+        $html = $this->render('math');
+        $recovery = $this->recoveryBody($html);
+
+        $this->assertStringContainsString('var attemptsLeft = 3;', $html);
+        $this->assertStringContainsString('attemptsLeft -= 1;', $recovery);
+        $this->assertStringContainsString('if (attemptsLeft <= 0)', $recovery);
+        $this->assertStringContainsString('window.location.replace(redirectTo)', $recovery);
     }
 
     /**
