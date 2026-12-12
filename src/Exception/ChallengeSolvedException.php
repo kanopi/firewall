@@ -33,11 +33,15 @@ class ChallengeSolvedException extends FirewallException
      *   is solved.
      * @param \Throwable|null $previous
      *   Previous exception for chaining, if any.
+     * @param string $cookiePath
+     *   The `Path` to set the pass cookie with: `challenge.cookie_path`, or `/`
+     *   when the page being returned to is outside it (#514).
      */
     public function __construct(
         private readonly string $token,
         private readonly string $redirect,
-        ?\Throwable $previous = null
+        ?\Throwable $previous = null,
+        private readonly string $cookiePath = '/'
     ) {
         parent::__construct('Challenge solved', 0, $previous);
     }
@@ -66,5 +70,18 @@ class ChallengeSolvedException extends FirewallException
     public function getRedirect(): string
     {
         return $this->redirect;
+    }
+
+    /**
+     * The path to scope the pass cookie to.
+     *
+     * @return string
+     *   `/` unless `challenge.cookie_path` is set and covers `getRedirect()`.
+     *   Pass it to the cookie you set, or the pass may reach pages it was
+     *   meant to stay off, or miss the page it was earned for.
+     */
+    public function getCookiePath(): string
+    {
+        return $this->cookiePath;
     }
 }

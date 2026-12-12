@@ -13,6 +13,8 @@ namespace Kanopi\Firewall\Diagnostics;
 
 use Kanopi\Firewall\Challenge\ChallengePage;
 use Kanopi\Firewall\Challenge\MathChallengeProvider;
+use Kanopi\Firewall\Exception\ConfigurationException;
+use Kanopi\Firewall\Firewall;
 use Kanopi\Firewall\Page\BlockPage;
 use Kanopi\Firewall\Plugins\IpAddress;
 use Kanopi\Firewall\Plugins\PluginInterface;
@@ -1496,7 +1498,7 @@ class ConfigLinter
     {
         $challenge = is_array($config['challenge'] ?? null) ? $config['challenge'] : [];
 
-        return array_map(
+        $findings = array_map(
             static fn(string $problem): Diagnosis => Diagnosis::error(
                 '`challenge.page` cannot be used: ' . $problem,
                 'The firewall refuses to start with it while any rule uses `response: challenge`.',
@@ -1504,6 +1506,21 @@ class ConfigLinter
             ),
             ChallengePage::problems($challenge['page'] ?? null)
         );
+
+        // Checked the way the firewall checks it at startup (#514).
+        if (array_key_exists('cookie_path', $challenge)) {
+            try {
+                Firewall::challengeCookiePath($challenge['cookie_path']);
+            } catch (ConfigurationException $configurationException) {
+                $findings[] = Diagnosis::error(
+                    '`challenge.cookie_path` cannot be used',
+                    $configurationException->getMessage() . ' The firewall refuses to start with it while any rule uses `response: challenge`.',
+                    'plugins/challenges.md#where-the-pass-is-sent'
+                );
+            }
+        }
+
+        return $findings;
     }
 
     /**

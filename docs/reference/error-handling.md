@@ -25,7 +25,7 @@ Every exception the library throws extends `Kanopi\Firewall\Exception\FirewallEx
 | `ChallengeRequiredException` | `mode: exception` only — a `challenge` plugin matched and the visitor holds no valid pass token, **or** a posted solution was rejected. | Render the interstitial yourself, or return the status your API expects. |
 | `FirewallLockdownException` | `mode: exception` only — [lockdown](../configuration/global.md#lockdown) is active and the address is not in `lockdown_allow`. **Extends `FirewallBlockedException`**, so a host catching that already handles it; caught on its own it carries `getRetryAfter()`. | Return the status with a `Retry-After` header, so a monitor backs off instead of hammering. |
 | `FirewallRedirectException` | `mode: exception` only — a `redirect` rule matched. Carries `getLocation()` and `getStatusCode()`. The location is never built from the request, so it cannot become an open redirect. | Return your framework's redirect response. |
-| `ChallengeSolvedException` | `mode: exception` only — a posted solution verified. Carries `getToken()` (the minted pass token) and `getRedirect()` (a sanitized, same-origin target). | Set the pass-token cookie / return the token to the client, then redirect to `getRedirect()`. |
+| `ChallengeSolvedException` | `mode: exception` only — a posted solution verified. Carries `getToken()` (the minted pass token), `getRedirect()` (a sanitized, same-origin target) and `getCookiePath()` (the cookie `Path`, `/` unless `challenge.cookie_path` covers the target). | Set the pass-token cookie / return the token to the client, then redirect to `getRedirect()`. |
 
 Note that the five request-time exceptions are thrown **only** in `mode: exception`. In the default `block` mode the firewall writes the response and calls `exit()` itself, so there is nothing to catch.
 
@@ -229,7 +229,8 @@ try {
         // Must be the name in challenge.cookie_name (default fw_challenge_pass):
         // the firewall reads the pass back from that cookie, so a different
         // name here is a pass that is never read.
-        Cookie::create('fw_challenge_pass', $e->getToken())
+        // The path is challenge.cookie_path when it covers the page, else `/`.
+        Cookie::create('fw_challenge_pass', $e->getToken(), 0, $e->getCookiePath())
             ->withHttpOnly(true)
             ->withSecure(true)
             ->withSameSite('strict')
