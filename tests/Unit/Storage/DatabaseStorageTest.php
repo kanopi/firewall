@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kanopi\Firewall\Tests\Unit\Storage;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\Result;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
@@ -94,6 +95,23 @@ class DatabaseStorageTest extends AbstractTestCase
         $result = $this->storage->set($request->getClientIp(), $this->storage->getStorageData($request, $plugin));
 
         $this->assertTrue($result);
+    }
+
+    /**
+     * SQLite older than 3.24 has no `ON CONFLICT` clause, so add() claims with a
+     * plain INSERT there, as on MySQL (#509).
+     *
+     * PHP can be linked against an old system library, and the clause would be
+     * a syntax error on every call.
+     */
+    public function testAddUsesAPlainInsertOnSQLiteOlderThan324(): void
+    {
+        $this->mockConnection->method('getDatabasePlatform')->willReturn(new SQLitePlatform());
+        $this->mockConnection->method('getServerVersion')->willReturn('3.22.0');
+        $this->mockConnection->expects($this->once())->method('insert')->willReturn(1);
+        $this->mockConnection->expects($this->never())->method('executeStatement');
+
+        $this->assertTrue($this->storage->add('fw_challenge_solution:abc', ['n' => 1], 60));
     }
 
     /**
