@@ -12,6 +12,8 @@ declare(strict_types=1);
 namespace Kanopi\Firewall\Storage;
 
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Schema\Table;
@@ -27,6 +29,11 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
 {
     use AddressMatchTrait;
     use DatabaseTrait;
+
+    /**
+     * Whether `add()` claims with `ON CONFLICT DO NOTHING`; NULL until asked.
+     */
+    private ?bool $onConflict = null;
 
     /**
      * Constructs a new DatabaseStorage Object.
@@ -178,12 +185,12 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
     /**
      * {@inheritdoc}
      *
-     * A plain `INSERT`: the primary key on `remote_address` is what makes it
-     * atomic, so a duplicate key is the answer "already there" rather than an
-     * error. A row that is there but expired, waiting for `expire()`, is
-     * deleted -- only if it is still expired, in the same statement -- and the
-     * insert tried once more. If a concurrent call takes the key in between,
-     * the second insert is the duplicate and this call lost, which is correct.
+     * An `INSERT` that the primary key on `remote_address` makes atomic; see
+     * `insertIfAbsent()` for how each database reports "already there". A row
+     * that is there but expired, waiting for `expire()`, is deleted -- only if
+     * it is still expired, in the same statement -- and the insert tried once
+     * more. If a concurrent call takes the key in between, the second insert
+     * finds it taken and this call lost, which is correct.
      *
      * Records no offense: `set()` only does for a block record, and nothing
      * written through here is one.
@@ -232,10 +239,37 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
      */
     private function insertIfAbsent(array $data): bool
     {
-        try {
-            $this->connection->insert($this->config['storage_table'], $data);
-        } catch (UniqueConstraintViolationException) {
-            return false;
+        if ($this->claimsWithOnConflict()) {
+            // A taken key is not an error here, so nothing fails. On PostgreSQL
+            // a failed INSERT aborts the transaction it runs in, and a host can
+            // hand this class its own connection mid-transaction: a replayed
+            // challenge solution cost the host its transaction, the DELETE
+            // below failed with it, and `add()` answered NULL. Each refusal
+            // also wrote a duplicate-key ERROR to the server log (#509).
+            $columns = array_keys($data);
+            $inserted = $this->connection->executeStatement(
+                sprintf(
+                    'INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (remote_address) DO NOTHING',
+                    $this->config['storage_table'],
+                    implode(', ', $columns),
+                    implode(', ', array_fill(0, count($columns), '?'))
+                ),
+                array_values($data)
+            );
+            if ($inserted === 0) {
+                return false;
+            }
+        } else {
+            // MySQL and MariaDB roll back only the statement on a duplicate key.
+            // `INSERT IGNORE` would also swallow errors that are not "taken",
+            // and the affected-row count of `ON DUPLICATE KEY UPDATE` depends on
+            // the CLIENT_FOUND_ROWS flag of a connection the host may own: with
+            // it set, a duplicate counts as 1 and both callers would win.
+            try {
+                $this->connection->insert($this->config['storage_table'], $data);
+            } catch (UniqueConstraintViolationException) {
+                return false;
+            }
         }
 
         $this->getLogger()->debug('Added new entry to database storage', [
@@ -244,6 +278,26 @@ class DatabaseStorage extends AbstractStorageBase implements QueryableStorageInt
         ]);
 
         return true;
+    }
+
+    /**
+     * Whether the database takes `INSERT ... ON CONFLICT DO NOTHING`.
+     *
+     * PostgreSQL has since 9.5, older than DBAL 4 supports. SQLite has since
+     * 3.24, and PHP can be linked against an older system library, where the
+     * statement would be a syntax error on every call.
+     */
+    private function claimsWithOnConflict(): bool
+    {
+        if ($this->onConflict !== null) {
+            return $this->onConflict;
+        }
+
+        $platform = $this->connection->getDatabasePlatform();
+
+        return $this->onConflict = $platform instanceof PostgreSQLPlatform
+            || ($platform instanceof SQLitePlatform
+                && version_compare($this->connection->getServerVersion(), '3.24.0', '>='));
     }
 
     /**

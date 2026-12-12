@@ -353,6 +353,56 @@ class StorageIntegrationTest extends IntegrationTestCase
         );
         $this->assertTrue($storage->add('fw_challenge_solution:abc', ['client' => 'third'], 3600), 'An expired row is free');
 
+        // An expired row has exactly one taker: whoever deletes it inserts, and
+        // the next caller finds the new, live row (#509).
+        $other = new DatabaseStorage([
+            'connection' => $connection,
+            'storage_table' => $tableName,
+            'offenses_table' => $offensesTable,
+        ]);
+        $connection->executeStatement(
+            "UPDATE $tableName SET expire = ? WHERE remote_address = ?",
+            [time() - 1, 'fw_challenge_solution:abc']
+        );
+        $this->assertSame(
+            [true, false],
+            [
+                $storage->add('fw_challenge_solution:abc', ['client' => 'fourth'], 3600),
+                $other->add('fw_challenge_solution:abc', ['client' => 'fifth'], 3600),
+            ],
+            'One winner for an expired row'
+        );
+        $this->assertSame('fourth', $other->get('fw_challenge_solution:abc')['client']);
+
+        // Inside a transaction the host opened on the connection it handed the
+        // firewall, a refused claim must leave that transaction usable. On
+        // PostgreSQL a failed INSERT aborts it, so the claim must not fail: the
+        // replay answered NULL rather than FALSE, and every query the host ran
+        // afterwards failed until rollback (#509).
+        $connection->beginTransaction();
+        try {
+            $this->assertTrue($storage->add('fw_challenge_solution:tx', ['client' => 'first'], 3600));
+            $this->assertFalse($storage->add('fw_challenge_solution:tx', ['client' => 'replay'], 3600), 'A replay inside a transaction is refused, not unknown');
+            $connection->executeStatement(
+                "UPDATE $tableName SET expire = ? WHERE remote_address = ?",
+                [time() - 1, 'fw_challenge_solution:tx']
+            );
+            $this->assertTrue($storage->add('fw_challenge_solution:tx', ['client' => 'after expiry'], 3600), 'The expired row is replaced inside the transaction');
+            $this->assertFalse($storage->add('fw_challenge_solution:tx', ['client' => 'replay'], 3600));
+            $this->assertSame(
+                1,
+                (int) $connection->fetchOne(
+                    "SELECT COUNT(*) FROM $tableName WHERE remote_address = ?",
+                    ['fw_challenge_solution:tx']
+                ),
+                'The transaction is still usable'
+            );
+            $this->assertSame('after expiry', $storage->get('fw_challenge_solution:tx')['client']);
+        } finally {
+            $connection->rollBack();
+        }
+        $this->assertFalse($storage->exists('fw_challenge_solution:tx'), 'Rolled back with the host transaction');
+
         // The block that loses the race to insert updates instead of failing (#486).
         $request = Request::create('/', 'GET', [], [], [], ['REMOTE_ADDR' => '192.0.2.44']);
         $request->attributes->set('x-request-id', 'race');
