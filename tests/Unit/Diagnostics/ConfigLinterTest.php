@@ -1313,6 +1313,69 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * Where `max_attempts` is read from, and what is wrong with it (#511).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: ?string, 2: int}>
+     *   The `challenge:` section, the error title's ending or NULL for none,
+     *   and the cap the warning must name.
+     */
+    public static function mathMaxAttemptsProvider(): array
+    {
+        return [
+            'unset' => [[], null, 3],
+            'flat, math the default' => [['provider_options' => ['max_attempts' => 5]], null, 5],
+            'nested' => [['provider_options' => ['math' => ['max_attempts' => 2]]], null, 2],
+            'flat, math a class name' => [
+                ['provider' => MathChallengeProvider::class, 'provider_options' => ['max_attempts' => 4]],
+                null,
+                4,
+            ],
+            'flat, belongs to another default' => [
+                ['provider' => 'altcha', 'provider_options' => ['max_attempts' => 0]],
+                null,
+                3,
+            ],
+            'zero' => [['provider_options' => ['max_attempts' => 0]], 'got 0', 3],
+            'above the ceiling' => [['provider_options' => ['math' => ['max_attempts' => 50]]], 'got 50', 3],
+            'a string' => [['provider_options' => ['max_attempts' => '3']], "got '3'", 3],
+            'a list' => [['provider_options' => ['max_attempts' => [3]]], 'got array', 3],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     */
+    #[DataProvider('mathMaxAttemptsProvider')]
+    public function testTheMathMaxAttemptsIsCheckedAndNamed(array $challenge, ?string $error, int $cap): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['secret' => str_repeat('k', 40)],
+            'plugins' => [[
+                'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                'response' => 'challenge',
+                'enable' => true,
+                'metadata' => ['name' => 'search', 'challenge_provider' => 'math'],
+                'config' => ['path:/search'],
+            ]],
+        ]);
+
+        $errors = array_values(array_filter(
+            $this->titles($findings, Diagnosis::ERROR),
+            static fn(string $t): bool => str_contains($t, 'max_attempts')
+        ));
+
+        $this->assertSame(
+            $error === null ? [] : ["The math challenge's `max_attempts` must be a whole number from 1 to 20, " . $error],
+            $errors
+        );
+        $this->assertStringContainsString(
+            sprintf('capped at %d answers per question', $cap),
+            (string) $this->findingFor($findings, 'The math challenge only')
+        );
+    }
+
+    /**
      * A rule in the challenge or block bucket, for the overlap tests (#489).
      *
      * @param array<int, mixed> $config
