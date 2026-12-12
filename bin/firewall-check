@@ -256,6 +256,7 @@ if (isset($options['lint'])) {
 
     $marks = [
         \Kanopi\Firewall\Diagnostics\Diagnosis::OK => '  ✓ ',
+        \Kanopi\Firewall\Diagnostics\Diagnosis::NOTICE => '  i ',
         \Kanopi\Firewall\Diagnostics\Diagnosis::WARNING => '  ! ',
         \Kanopi\Firewall\Diagnostics\Diagnosis::ERROR => '  ✗ ',
     ];
@@ -271,12 +272,17 @@ if (isset($options['lint'])) {
         }
     }
 
+    // Notices are counted only when there are some, so a config without one
+    // prints the summary it always did (#513).
+    $notices = $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::NOTICE];
+
     fwrite(STDOUT, sprintf(
-        "\n  %d error%s, %d warning%s\n",
+        "\n  %d error%s, %d warning%s%s\n",
         $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::ERROR],
         $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::ERROR] === 1 ? '' : 's',
         $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::WARNING],
-        $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::WARNING] === 1 ? '' : 's'
+        $tally[\Kanopi\Firewall\Diagnostics\Diagnosis::WARNING] === 1 ? '' : 's',
+        $notices > 0 ? sprintf(', %d notice%s', $notices, $notices === 1 ? '' : 's') : ''
     ));
 
     exit($tally[\Kanopi\Firewall\Diagnostics\Diagnosis::ERROR] > 0 ? EXIT_BLOCKED : EXIT_ALLOWED);

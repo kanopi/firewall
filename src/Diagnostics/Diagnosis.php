@@ -14,10 +14,13 @@ namespace Kanopi\Firewall\Diagnostics;
 /**
  * One thing the doctor looked at, and what it found.
  *
- * Three statuses, and the difference between the last two is what an operator should do
- * about it rather than how alarming it sounds:
+ * Four statuses, and the difference between them is what an operator should do about it
+ * rather than how alarming it sounds:
  *
  * - `ok` -- checked, and nothing to do.
+ * - `notice` -- nothing is wrong today, but something will behave differently after an
+ *   upgrade, and the operator may want to act before it does (#513). Informational: it
+ *   never changes an exit status.
  * - `warning` -- the firewall is enforcing, but something is degraded or unverifiable.
  *   A stale GeoIP database still answers; it just answers with last quarter's allocations.
  * - `error` -- a rule that was configured is not running, or the firewall would refuse to
@@ -29,6 +32,8 @@ namespace Kanopi\Firewall\Diagnostics;
 final class Diagnosis
 {
     public const OK = 'ok';
+
+    public const NOTICE = 'notice';
 
     public const WARNING = 'warning';
 
@@ -67,6 +72,24 @@ final class Diagnosis
     public static function ok(string $title, ?string $detail = null): self
     {
         return new self(self::OK, $title, $detail);
+    }
+
+    /**
+     * Nothing wrong today; something changes in a later release.
+     *
+     * @param string $title
+     *   What was found.
+     * @param string|null $detail
+     *   What will change, and what to do to keep today's behaviour.
+     * @param string|null $reference
+     *   Documentation path.
+     *
+     * @return self
+     *   The diagnosis.
+     */
+    public static function notice(string $title, ?string $detail = null, ?string $reference = null): self
+    {
+        return new self(self::NOTICE, $title, $detail, $reference);
     }
 
     /**
