@@ -356,6 +356,12 @@ Only requests that miss the CDN cache reach PHP, so only they can be challenged.
 rules on what misses the cache anyway: search, query strings, POSTs, logged-in paths. The
 interstitial itself is sent uncacheable.
 
+**The prefix fragments the cache.** Pantheon keys its edge cache on each `STYXKEY_` cookie's
+value, and a pass is unique per visitor, so a visitor who has passed misses the cache on every
+page that receives the pass. The preset leaves the cookie at `Path=/`, which is today's
+behaviour; set `challenge.cookie_path` to where your challenge rules are, and pages outside it
+stay cached. See [The pass cookie and the CDN cache](../how-to/hosting.md#the-pass-cookie-and-the-cdn-cache).
+
 ## Composed Preset
 
 ### `config.yml`

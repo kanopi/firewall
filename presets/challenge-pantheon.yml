@@ -29,6 +29,31 @@
 #   for those hits. Put challenge rules on what misses it anyway: search, query
 #   strings, POSTs, logged-in paths. The interstitial itself is sent uncacheable.
 #
+# THE PASS COOKIE FRAGMENTS THE CACHE (#514)
+#   The prefix that lets the pass through also varies the cache. Pantheon:
+#   "Each distinct cookie value becomes part of the Edge cache key ... a
+#   high-cardinality or user-unique value ... fragments the cache to one entry
+#   per value. This effectively disables caching for those responses."
+#   (https://docs.pantheon.io/cookies, "Cache-Varying Cookies")
+#
+#   A pass is unique per visitor. With the cookie on `/`, a visitor who has
+#   passed misses the cache on every page until the pass expires. Without the
+#   prefix, the pass never arrives. Neither is free, so this preset keeps `/`,
+#   the behaviour it always had, and you choose:
+#
+#   - Scope the cookie to where your challenge rules are, so the browser sends
+#     it nowhere else and other pages stay cached:
+#
+#       challenge:
+#         cookie_path: /search
+#
+#     It must cover every challenged page. A pass for a page outside it is set
+#     for `/` instead, with a warning in the log, rather than looping the
+#     visitor through the challenge.
+#   - Or shorten the pass (`challenge.ttl`), which shortens the window.
+#
+#   See docs/how-to/hosting.md, "The pass cookie and the CDN cache".
+#
 # Safe to include off Pantheon: the cookie name works anywhere, and nothing here
 # reads Pantheon's environment.
 

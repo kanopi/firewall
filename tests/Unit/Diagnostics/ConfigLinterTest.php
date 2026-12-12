@@ -1313,6 +1313,44 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * `challenge.cookie_path` is checked as the firewall checks it (#514).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: bool}>
+     */
+    public static function cookiePathLintProvider(): array
+    {
+        return [
+            'unset' => [[], false],
+            'the root' => [['cookie_path' => '/'], false],
+            'a section' => [['cookie_path' => '/search'], false],
+            'not rooted' => [['cookie_path' => 'search'], true],
+            'a semicolon' => [['cookie_path' => '/search;Domain=x'], true],
+            'not a string' => [['cookie_path' => ['/search']], true],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     */
+    #[DataProvider('cookiePathLintProvider')]
+    public function testAnUnusableCookiePathIsAnError(array $challenge, bool $reported): void
+    {
+        $errors = $this->titles($this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+            'plugins' => [[
+                'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                'response' => 'challenge',
+                'enable' => true,
+                'metadata' => ['name' => 'search'],
+                'config' => ['path@starts_with:/search'],
+            ]],
+        ]), Diagnosis::ERROR);
+
+        $this->assertSame($reported ? ['`challenge.cookie_path` cannot be used'] : [], $errors);
+    }
+
+    /**
      * A rule in the challenge or block bucket, for the overlap tests (#489).
      *
      * @param array<int, mixed> $config
