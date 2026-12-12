@@ -30,6 +30,8 @@ plugins:
     response: allow
     weight: -200
     enable: true
+    metadata:
+      name: office-allow
     config:
       # Office IP
       - 203.0.113.100/32
@@ -43,6 +45,8 @@ plugins:
     response: allow
     weight: -200
     enable: true
+    metadata:
+      name: allowed-php-files
     config:
       # Custom contact form
       - path:/contact.php
@@ -65,6 +69,7 @@ plugins:
     weight: -90
     enable: true
     metadata:
+      name: login-rate-limit
       default_rate: 5              # Max 5 requests
       default_sample: 60           # Per 60 seconds
       default_expiration_time: 300 # Block for 5 minutes

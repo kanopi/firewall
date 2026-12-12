@@ -92,13 +92,15 @@ final class ConfigLinterSourceOverlapTest extends AbstractTestCase
 
     /**
      * The case in the issue: the two shipped AI-crawler presets read one list.
+     *
+     * Named by the presets' own rule names since #512; before, both were "Url".
      */
     public function testTheShippedCrawlerPresetsTogetherAreReported(): void
     {
         $presets = dirname(__DIR__, 3) . '/presets';
 
         $this->assertSame(
-            ['Challenge rule "Url" is served instead of block rule "Url" for requests matching both'],
+            ['Challenge rule "ai-crawlers-challenge" is served instead of block rule "ai-crawlers" for requests matching both'],
             $this->overlaps([$presets . '/ai-crawlers.yml', $presets . '/ai-crawlers-challenge.yml'])
         );
     }

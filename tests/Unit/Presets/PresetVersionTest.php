@@ -6,6 +6,7 @@ namespace Kanopi\Firewall\Tests\Unit\Presets;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Yaml\Yaml;
 
 /**
  * Every shipped rule set declares a version, and every version is written down.
@@ -155,5 +156,85 @@ class PresetVersionTest extends TestCase
             . 'change to it would change which traffic is affected, or to NOT_VERSIONED with a '
             . 'reason if it cannot.'
         );
+    }
+
+    /**
+     * Every shipped preset, rule sets and examples alike.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function allPresets(): array
+    {
+        $cases = [];
+
+        foreach (array_merge(self::RULE_SETS, self::NOT_VERSIONED) as $file) {
+            $cases[$file] = [$file];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * The rules a preset declares.
+     *
+     * @return array<int, mixed>
+     */
+    private static function rulesIn(string $file): array
+    {
+        $parsed = Yaml::parseFile(self::presetsDir() . '/' . $file);
+        $rules = is_array($parsed) ? ($parsed['plugins'] ?? []) : [];
+
+        return is_array($rules) ? array_values($rules) : [];
+    }
+
+    /**
+     * Every rule in a shipped preset has a name (#512).
+     *
+     * The name is what the log records as `plugin_name`, and what every lint finding, doctor
+     * line and metric calls the rule. Unnamed, a rule is called by its plugin's short class
+     * name, so a site including three `Url` presets could not tell from a finding or a log
+     * line which of them it was about.
+     */
+    #[DataProvider('allPresets')]
+    public function testEveryRuleInAPresetHasAName(string $file): void
+    {
+        $rules = self::rulesIn($file);
+
+        // Infrastructure presets declare no rules, which is fine.
+        $this->assertIsList($rules);
+
+        foreach ($rules as $index => $rule) {
+            $this->assertIsArray($rule, sprintf('%s rule #%d is not a map.', $file, $index));
+            $name = is_array($rule['metadata'] ?? null) ? ($rule['metadata']['name'] ?? null) : null;
+
+            $this->assertIsString($name, sprintf('%s rule #%d has no metadata.name.', $file, $index));
+            $this->assertNotSame('', trim($name), sprintf('%s rule #%d has an empty metadata.name.', $file, $index));
+        }
+    }
+
+    /**
+     * No two rules in the shipped rule sets share a name.
+     *
+     * A site can include several presets, and the linter warns about two rules with one name
+     * (#216), so a clash between two presets would be a warning nobody could fix without
+     * editing a shipped file.
+     */
+    public function testPresetRuleNamesAreUniqueAcrossRuleSets(): void
+    {
+        $owners = [];
+
+        foreach (self::RULE_SETS as $file) {
+            foreach (self::rulesIn($file) as $rule) {
+                $name = is_array($rule) && is_array($rule['metadata'] ?? null) ? ($rule['metadata']['name'] ?? null) : null;
+
+                if (is_string($name)) {
+                    $owners[$name][] = $file;
+                }
+            }
+        }
+
+        $clashes = array_filter($owners, static fn(array $files): bool => count($files) > 1);
+
+        $this->assertSame([], $clashes, 'Two preset rules share a name.');
     }
 }

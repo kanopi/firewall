@@ -31,6 +31,7 @@ plugins:
     weight: -50
     enable: true
     metadata:
+      name: ai-answer-engines
       sources:
         - name: ai-answer-engines
           upstream: "lists/ai-answer-engines.txt"
