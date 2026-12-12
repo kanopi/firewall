@@ -100,6 +100,8 @@ vendor/bin/firewall-check --config=firewall.yml --lint
 
 **Errors exit `1`; warnings do not**, so this gates a config change in CI without a duplicate name failing the build.
 
+Since 2.40.0 there is a third kind of finding, a **notice** (`i`): nothing is wrong today, but something will behave differently after a later upgrade. Notices never change the exit status, and the summary line counts them only when there are some (`0 errors, 0 warnings, 1 notice`). With `--json`, `summary` has a `notice` count and each finding's `status` can be `notice`.
+
 | It reports | |
 |---|---|
 | Rules that cannot match | An unknown variable, a malformed rule — what [#173](https://github.com/kanopi/firewall/issues/173) already warns about at startup, answered *before* the deploy |
@@ -107,6 +109,7 @@ vendor/bin/firewall-check --config=firewall.yml --lint
 | Rules ordered after an allow-all | `0.0.0.0/0` in an allow rule makes everything after it dead |
 | Two rules with the same name | Nothing breaks, but a log line naming the rule stops being useful |
 | An empty rule list | `config: []` with no `metadata.sources` can never match |
+| A challenge rule in front of a redirect rule (notice) | A later release runs redirects first, so those requests stop being challenged — see [Evaluation Order](../reference/evaluation-order.md#a-challenge-rule-runs-before-a-redirect-rule-for-now) |
 | A challenge rule wanting a longer pass than `challenge.ttl` allows | It is clamped at runtime, so the rule does not do what it says — see [How long a pass lasts](../plugins/challenges.md#how-long-a-pass-lasts) |
 
 ### What it deliberately does not do

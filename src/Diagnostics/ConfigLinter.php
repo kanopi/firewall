@@ -201,7 +201,13 @@ class ConfigLinter
             $findings[] = $diagnosi;
         }
 
-        if (array_filter($findings, static fn(Diagnosis $diagnosis): bool => $diagnosis->status !== Diagnosis::OK) === []) {
+        // A notice is not a problem with the rules, so it leaves this line in.
+        $problems = array_filter(
+            $findings,
+            static fn(Diagnosis $diagnosis): bool => !in_array($diagnosis->status, [Diagnosis::OK, Diagnosis::NOTICE], true)
+        );
+
+        if ($problems === []) {
             $findings[] = Diagnosis::ok(
                 sprintf('%d rule%s inspected', count($plugins), count($plugins) === 1 ? '' : 's'),
                 'Nothing that cannot match, nothing unreachable, no duplicate names'
@@ -774,9 +780,13 @@ class ConfigLinter
      * reason about -- two regexes, `#all` -- counts as no overlap, so the error is a
      * missed overlap rather than an invented one.
      *
-     * A challenge in front of a redirect is not reported. A solved challenge skips
+     * A challenge in front of a redirect is not a warning. A solved challenge skips
      * the challenge bucket, so the visitor still reaches the redirect: "prove you
      * are a person, then go there" is a common intent, not a rule that never runs.
+     * It is a **notice**, though (#513): a later release runs the redirect bucket
+     * before the challenge bucket, and then those requests are redirected without a
+     * challenge. Same comparison, one notice per challenge rule naming every
+     * redirect rule it runs in front of.
      *
      * Every rule must be a rule list the linter can read, enabled, and enforcing: a
      * `mode: log` rule serves nothing. One finding per earlier rule, naming every
@@ -845,6 +855,36 @@ class ConfigLinter
                         : 'reference/evaluation-order.md#a-redirect-rule-beats-a-block-rule-on-the-same-request'
                 );
             }
+        }
+
+        foreach ($earlier['challenge'] as [$rule, $matcher]) {
+            $redirects = [];
+
+            foreach ($earlier['redirect'] as [$redirect, $redirectMatcher]) {
+                if ($this->canBothMatch($rule, $matcher, $redirect, $redirectMatcher)) {
+                    $redirects[] = '"' . $this->nameOf($redirect) . '"';
+                }
+            }
+
+            if ($redirects === []) {
+                continue;
+            }
+
+            $findings[] = Diagnosis::notice(
+                sprintf(
+                    'Challenge rule "%s" runs before redirect rule%s %s for requests matching both; a later release reverses that',
+                    $this->nameOf($rule),
+                    count($redirects) === 1 ? '' : 's',
+                    implode(', ', $redirects)
+                ),
+                'Today those requests are challenged, and a visitor who passes is then redirected. A later release '
+                . 'runs redirect rules before challenge rules, so they will be redirected without a challenge. If '
+                . 'that is what you want, there is nothing to do. To keep a challenge in front of where they end up, '
+                . 'challenge the destination instead: a challenge rule on the path in `metadata.redirect_to` runs '
+                . "after the redirect in either order. To take the new order now, add the redirect's condition, "
+                . 'negated, to the challenge rule in a `type: AND` group.',
+                'reference/evaluation-order.md#a-challenge-rule-runs-before-a-redirect-rule-for-now'
+            );
         }
 
         return $findings;

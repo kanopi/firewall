@@ -118,6 +118,7 @@ if ($json) {
 
 $marks = [
     Diagnosis::OK => '  ✓ ',
+    Diagnosis::NOTICE => '  i ',
     Diagnosis::WARNING => '  ! ',
     Diagnosis::ERROR => '  ✗ ',
 ];

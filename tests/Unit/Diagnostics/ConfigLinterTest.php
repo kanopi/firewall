@@ -1535,6 +1535,139 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * The challenge-before-redirect notices for a set of rules (#513).
+     *
+     * @param array<int, array<string, mixed>> $plugins
+     *
+     * @return array<int, Diagnosis>
+     */
+    private function redirectNotices(array $plugins): array
+    {
+        return array_values(array_filter(
+            $this->lint([
+                'global' => ['mode' => 'block'],
+                'challenge' => ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+                'plugins' => $plugins,
+            ]),
+            static fn(Diagnosis $d): bool => $d->status === Diagnosis::NOTICE
+        ));
+    }
+
+    /**
+     * A challenge in front of a redirect is a notice, not a warning (#513).
+     */
+    public function testAChallengeInFrontOfARedirectIsANotice(): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+            'plugins' => [
+                $this->bucketRule('scrapers', 'challenge', ['header.user-agent@contains:bot']),
+                $this->bucketRule('old-blog', 'redirect', ['path@starts_with:/blog'], ['metadata' => ['redirect_to' => '/news']]),
+                $this->bucketRule('old-shop', 'redirect', ['path@starts_with:/shop'], ['metadata' => ['redirect_to' => '/store']]),
+            ],
+        ]);
+
+        $notices = array_values(array_filter($findings, static fn(Diagnosis $d): bool => $d->status === Diagnosis::NOTICE));
+
+        $this->assertCount(1, $notices);
+        $this->assertSame(
+            'Challenge rule "scrapers" runs before redirect rules "old-blog", "old-shop" for requests matching both; '
+            . 'a later release reverses that',
+            $notices[0]->title
+        );
+        $this->assertStringContainsString('redirected without a challenge', (string) $notices[0]->detail);
+        $this->assertStringContainsString('challenge the destination instead', (string) $notices[0]->detail);
+        $this->assertSame('reference/evaluation-order.md#a-challenge-rule-runs-before-a-redirect-rule-for-now', $notices[0]->reference);
+
+        // Not a warning, and not a problem: the "rules inspected" line still prints.
+        $this->assertSame([], $this->titles($findings, Diagnosis::WARNING));
+        $this->assertSame(['3 rules inspected'], $this->titles($findings, Diagnosis::OK));
+    }
+
+    public function testOneRedirectIsNamedInTheSingular(): void
+    {
+        $notices = $this->redirectNotices([
+            $this->bucketRule('scrapers', 'challenge', ['header.user-agent@contains:bot']),
+            $this->bucketRule('old-blog', 'redirect', ['path@starts_with:/blog'], ['metadata' => ['redirect_to' => '/news']]),
+        ]);
+
+        $this->assertCount(1, $notices);
+        $this->assertStringStartsWith('Challenge rule "scrapers" runs before redirect rule "old-blog" for', $notices[0]->title);
+    }
+
+    /**
+     * Rules that cannot both match, or do not both run, draw no notice.
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>}>
+     */
+    public static function redirectNoticeExemptProvider(): array
+    {
+        return [
+            'separate paths' => [['config' => ['path@starts_with:/search']], ['config' => ['path@starts_with:/blog']]],
+            'the redirect is already excluded from the challenge' => [
+                ['config' => [['type' => 'AND', 'rules' => ['header.user-agent@contains:bot', '!path@starts_with:/blog']]]],
+                ['config' => ['path@starts_with:/blog']],
+            ],
+            'a challenge in log mode' => [['config' => ['header.user-agent@contains:bot'], 'metadata' => ['mode' => 'log']], ['config' => ['path@starts_with:/blog']]],
+            'a disabled redirect' => [['config' => ['header.user-agent@contains:bot']], ['config' => ['path@starts_with:/blog'], 'enable' => false]],
+            'a block rather than a redirect' => [['config' => ['header.user-agent@contains:bot']], ['config' => ['path@starts_with:/blog'], 'response' => 'block']],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     * @param array<string, mixed> $redirect
+     */
+    #[DataProvider('redirectNoticeExemptProvider')]
+    public function testNoNoticeWhereTheOrderCannotMatter(array $challenge, array $redirect): void
+    {
+        $this->assertSame([], $this->redirectNotices([
+            array_replace($this->bucketRule('scrapers', 'challenge', []), $challenge),
+            array_replace($this->bucketRule('old-blog', 'redirect', [], ['metadata' => ['redirect_to' => '/news']]), $redirect),
+        ]));
+    }
+
+    /**
+     * Address rules and the advice's own fix, through the same comparison.
+     */
+    public function testAnAddressChallengeInFrontOfARedirectIsANotice(): void
+    {
+        $notices = $this->redirectNotices([
+            array_replace($this->bucketRule('office-check', 'challenge', []), [
+                'plugin' => \Kanopi\Firewall\Plugins\IpAddress::class,
+                'config' => ['203.0.113.0/24'],
+            ]),
+            $this->bucketRule('old-blog', 'redirect', ['path@starts_with:/blog'], ['metadata' => ['redirect_to' => '/news']]),
+        ]);
+
+        $this->assertCount(1, $notices);
+    }
+
+    /**
+     * A notice is not a warning: its own block overlaps are still warned about beside it.
+     */
+    public function testANoticeAndAWarningForOneChallengeAreSeparate(): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+            'plugins' => [
+                $this->bucketRule('search', 'challenge', ['path@starts_with:/search']),
+                $this->bucketRule('headless', 'block', ['header.user-agent@contains:Lightpanda']),
+                $this->bucketRule('bots-away', 'redirect', ['header.user-agent@contains:bot'], ['metadata' => ['redirect_to' => '/']]),
+            ],
+        ]);
+
+        $this->assertCount(1, $this->titles($findings, Diagnosis::NOTICE));
+        $this->assertContains(
+            'Challenge rule "search" is served instead of block rule "headless" for requests matching both',
+            $this->titles($findings, Diagnosis::WARNING)
+        );
+        $this->assertSame([], $this->titles($findings, Diagnosis::OK));
+    }
+
+    /**
      * Address rules take part too (#503).
      *
      * @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>, 2: bool}>

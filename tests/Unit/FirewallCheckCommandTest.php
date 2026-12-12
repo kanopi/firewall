@@ -99,6 +99,36 @@ final class FirewallCheckCommandTest extends AbstractTestCase
     }
 
     /**
+     * A notice is printed and counted, and exits 0 like a clean config (#513).
+     */
+    public function testLintPrintsANoticeWithoutFailing(): void
+    {
+        $config = $this->writeConfig(
+            "global: { mode: block }\n"
+            . "challenge: { provider: altcha, secret: '" . str_repeat('k', 40) . "' }\n"
+            . "plugins:\n"
+            . "  - plugin: 'Kanopi\\Firewall\\Plugins\\Url'\n"
+            . "    response: challenge\n    enable: true\n"
+            . "    metadata: { name: scrapers }\n"
+            . "    config: ['header.user-agent@contains:bot']\n"
+            . "  - plugin: 'Kanopi\\Firewall\\Plugins\\Url'\n"
+            . "    response: redirect\n    enable: true\n"
+            . "    metadata: { name: old-blog, redirect_to: /news }\n"
+            . "    config: ['path@starts_with:/blog']\n"
+        );
+
+        $result = $this->runCheck(['--config=' . $config, '--lint']);
+
+        $this->assertSame(self::EXIT_ALLOWED, $result['code'], $result['stdout'] . $result['stderr']);
+        $this->assertStringContainsString('  i Challenge rule "scrapers" runs before redirect rule "old-blog"', $result['stdout']);
+        $this->assertStringContainsString('0 errors, 0 warnings, 1 notice', $result['stdout']);
+
+        $json = json_decode($this->runCheck(['--config=' . $config, '--lint', '--json'])['stdout'], true);
+        $this->assertIsArray($json);
+        $this->assertSame(1, $json['summary']['notice']);
+    }
+
+    /**
      * `--explain` does not report a rule as unreached when it just ran.
      *
      * The inventory matched the class basename against the name the log
