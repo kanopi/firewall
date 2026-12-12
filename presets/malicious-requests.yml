@@ -39,6 +39,7 @@ plugins:
     enable: true
 
     metadata:
+      name: malicious-requests
       # Configure GeoIP database paths
       # Uncomment and set paths to your GeoIP databases
       # country_reader:

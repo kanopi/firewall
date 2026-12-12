@@ -36,6 +36,8 @@ plugins:
     response: block
     weight: -100
     enable: true
+    metadata:
+      name: wordpress
     config:
       # =====================================================================
       # WordPress Admin Access

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Kanopi\Firewall\Tests\Unit\Storage;
 
+use Doctrine\DBAL\Driver\PDO\Exception as PdoDriverException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Kanopi\Firewall\Logging\LoggingFactory;
 use Kanopi\Firewall\Storage\AtomicAddInterface;
 use Kanopi\Firewall\Storage\DatabaseStorage;
@@ -253,6 +255,53 @@ final class StorageRaceTest extends AbstractTestCase
     }
 
     /**
+     * A database whose claim loses a deadlock this many times, then behaves.
+     */
+    private function deadlockingDatabase(int $deadlocks): DatabaseStorage
+    {
+        return new class ($deadlocks, ['connection' => ['driver' => 'pdo_sqlite', 'path' => $this->path('.sqlite')]]) extends DatabaseStorage {
+            /**
+             * @param array<string, mixed> $config
+             */
+            public function __construct(public int $deadlocks, array $config)
+            {
+                parent::__construct($config);
+            }
+
+            protected function claim(string $key, array $data): bool
+            {
+                if ($this->deadlocks-- > 0) {
+                    throw new DeadlockException(PdoDriverException::new(new \PDOException('Deadlock found when trying to get lock')), null);
+                }
+
+                return parent::claim($key, $data);
+            }
+        };
+    }
+
+    /**
+     * A claim that loses a deadlock is asked again, not answered "unknown" (#515).
+     *
+     * One caller deleting an expired row while others wait to insert the same key
+     * is InnoDB's documented three-session deadlock. Eight processes racing for an
+     * expired row on MariaDB got a NULL about one run in twenty-five.
+     */
+    public function testADatabaseClaimThatLosesADeadlockIsAskedAgain(): void
+    {
+        $this->assertTrue($this->deadlockingDatabase(2)->add('k', ['n' => 1], 60));
+        $this->assertSame([], $this->errors());
+    }
+
+    /**
+     * A claim that keeps losing gives up, and says it could not tell.
+     */
+    public function testADatabaseClaimThatKeepsLosingDeadlocksIsUnknown(): void
+    {
+        $this->assertNull($this->deadlockingDatabase(3)->add('k', ['n' => 1], 60));
+        $this->assertContains('Failed to add value to database storage', $this->errors());
+    }
+
+    /**
      * A database that cannot be asked says so, rather than "already there".
      *
      * Reading NULL as "spent" would refuse every solved challenge for as long as
@@ -281,6 +330,65 @@ final class StorageRaceTest extends AbstractTestCase
 
         $this->assertSame(['n' => 1], $shared->get('k'));
         $this->assertSame(['n' => 1], $local->get('k'), 'The win is mirrored, as a set() is.');
+    }
+
+    /**
+     * The mirror of a won add() records no offense locally (#510).
+     *
+     * It used `set()`, which on every built-in store but the database also
+     * records an offense, so each spent challenge solution counted as one.
+     */
+    #[DataProvider('localStores')]
+    public function testSharedStorageMirrorRecordsNoOffense(string $kind): void
+    {
+        $local = $kind === 'file'
+            ? new FileStorage(['storage_file' => $this->path('.data')])
+            : new InMemoryStorage();
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('fw_challenge_solution:abc', ['consumed_at' => time()], 60));
+
+        $this->assertArrayHasKey('consumed_at', $local->get('fw_challenge_solution:abc'), 'Still mirrored');
+        $this->assertSame(0, $local->countOffenses('fw_challenge_solution:abc'));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function localStores(): array
+    {
+        return ['in memory' => ['memory'], 'file' => ['file']];
+    }
+
+    /**
+     * A stale local copy is replaced by the mirror, as `set()` replaced it.
+     *
+     * The share has just said the key was free, so whatever the local store
+     * still holds under it is older than the fleet's answer.
+     */
+    public function testSharedStorageMirrorReplacesAStaleLocalCopy(): void
+    {
+        $local = new InMemoryStorage();
+        $local->add('k', ['n' => 'stale'], 60);
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('k', ['n' => 'fresh'], 60));
+
+        $this->assertSame(['n' => 'fresh'], $local->get('k'));
+        $this->assertSame(0, $local->countOffenses('k'));
+    }
+
+    /**
+     * A local store without add() is mirrored with set(), its only write.
+     */
+    public function testSharedStorageMirrorsWithSetWhenTheLocalStoreCannotAdd(): void
+    {
+        $local = new NonQueryableStorage();
+        $storage = new SharedStorage(['shared' => new InMemoryStorage(), 'local' => $local]);
+
+        $this->assertTrue($storage->add('k', ['n' => 1], 60));
+
+        $this->assertSame(1, $local->get('k')['n']);
     }
 
     /**

@@ -37,6 +37,7 @@ plugins:
     weight: -50
     enable: true
     metadata:
+      name: ai-crawlers
       sources:
         - name: ai-training-crawlers
           upstream: "lists/ai-crawlers.txt"

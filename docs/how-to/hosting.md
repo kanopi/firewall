@@ -136,6 +136,63 @@ on every token, and falls back to DDEV's `db`/`db`@`db:3306` when the variable i
 the preset works under DDEV as well, but on any other host without a `db` server the storage
 cannot connect. See [Environment Variables](../configuration/environment-variables.md).
 
+### The pass cookie and the CDN cache
+
+`challenge-pantheon.yml` names the pass cookie `STYXKEY_fw_challenge_pass`, because the Global
+CDN only passes allowlisted cookies to PHP, and without the prefix the pass never comes back.
+The same prefix has a cost. Pantheon's documentation says a `STYXKEY_` cookie **varies the
+cache**: each distinct value is part of the edge cache key.
+
+> Each distinct cookie value becomes part of the Edge cache key and produces a separate cached
+> object, so a high-cardinality or user-unique value (such as a user ID, session identifier, or
+> JWT) fragments the cache to one entry per value. This effectively disables caching for those
+> responses and consumes cache capacity, the opposite of the intended outcome.
+>
+> — [Pantheon: Cookies](https://docs.pantheon.io/cookies), "Cache-Varying Cookies"
+
+A pass is unique per visitor. So, with the default `Path=/`, a visitor who has passed a challenge
+misses the cache on **every page** they visit until the pass expires, and each of those requests
+reaches PHP. That is the opposite of what a challenge is usually for. The trade-off is:
+
+| Pass cookie | Result |
+|---|---|
+| No `STYXKEY_` prefix | Stripped at the edge: the pass never arrives, and the visitor is challenged forever |
+| `STYXKEY_`, `Path=/` (the preset's default) | Works, but passed visitors miss the cache site-wide for the pass lifetime |
+| `STYXKEY_`, `challenge.cookie_path` set | Works, and pages outside the path stay cached for passed visitors |
+
+So, when your challenge rules share a prefix, scope the cookie to it:
+
+```yaml
+configs:
+  - "{presets_dir}/challenge-pantheon.yml"
+
+challenge:
+  secret: '%env(FIREWALL_CHALLENGE_SECRET)%'
+  cookie_path: /search          # where your challenge rules are
+```
+
+The browser then sends the pass only to `/search` and below, and every other page is keyed as
+it was before the visitor passed. The pages under the path still fragment, but those are usually
+the ones that miss the cache anyway (search, query strings). See
+[Where the pass is sent](../plugins/challenges.md#where-the-pass-is-sent) for how the path must
+cover every challenged page, and what happens when it doesn't.
+
+Two more levers, if your challenge rules are spread across the site:
+
+- **A shorter pass.** `challenge.ttl` (or `metadata.default_expiration_time` on the rule) bounds
+  how long a visitor's pages are fragmented.
+- **Challenge only what misses the cache anyway.** Only cache misses reach PHP, so only they can
+  be challenged; a rule on cacheable pages mostly fires on the visitors you then stop caching for.
+
+What this rests on: Pantheon's [Cookies](https://docs.pantheon.io/cookies) page (the quote above,
+and "STYXKEY cookies are not stripped at the Edge on cache misses"), and
+[Caching: Advanced Topics](https://docs.pantheon.io/caching-advanced-topics) ("The Global CDN only
+passes cookies in your allowlist"). That pages outside the cookie's path stay cached follows from
+the browser not sending the cookie there (RFC 6265 §5.4), and Pantheon's own `NO_CACHE` example
+scopes its cookie to one directory with the same `path` argument. It hasn't been measured on a
+Pantheon environment; check `Age` and `X-Cache` on a page outside the path after passing a
+challenge if you want to confirm it for your site.
+
 ## Plain nginx + php-fpm
 
 The baseline every other host varies from. Nothing is in front unless you put it there:

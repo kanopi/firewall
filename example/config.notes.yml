@@ -247,6 +247,13 @@ challenge:
   # Cookie that carries the pass token (HttpOnly; Secure; SameSite=Strict).
   # Set to "" to disable the cookie delivery path.
   cookie_name: fw_challenge_pass
+  # Path the pass cookie is sent under. `/`, the whole site, by default. A CDN
+  # that keys its cache on the cookie (Pantheon's STYXKEY_ cookies) gives every
+  # passed visitor their own copy of every page the cookie reaches, so set this
+  # to where your challenge rules are, e.g. /search. It must cover every
+  # challenged page: a pass earned on a page outside it is set for `/` instead,
+  # with a warning in the log. See docs/plugins/challenges.md.
+  cookie_path: /
   # Custom request header that SPA callers can send with the same pass token
   # (read back from localStorage after a successful challenge). Set to "" to
   # disable the localStorage / header delivery path.

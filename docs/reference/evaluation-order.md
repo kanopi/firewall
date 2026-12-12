@@ -102,9 +102,10 @@ The fix is the same as for a challenge, below: add the block's condition, negate
 redirect rule **in a `type: AND` group**, or bound the redirect so the two cannot both match.
 The linter reports each redirect rule that can match a request a block rule also matches.
 
-A challenge in front of a redirect is not reported. A solved challenge skips the challenge
-bucket, so the visitor still reaches the redirect afterwards; challenging before redirecting
-is usually the point.
+A challenge in front of a redirect is not a warning, because nothing is lost: a solved
+challenge skips the challenge bucket, so the visitor still reaches the redirect afterwards.
+The linter reports it as a **notice** instead, because that order is changing; see
+[below](#a-challenge-rule-runs-before-a-redirect-rule-for-now).
 
 Both checks read rule lists and `IpAddress` rules:
 
@@ -123,6 +124,46 @@ Both checks read rule lists and `IpAddress` rules:
   a request has loaded it or `bin/firewall-sources` has synced it: the linter never fetches.
   If the site sets `KANOPI_FIREWALL_CACHE_DIR`, the process running the linter needs it too,
   or it looks in the default directory. A source it cannot read contributes nothing.
+
+### A challenge rule runs before a redirect rule, for now
+
+The challenge bucket runs at step 8 and the redirect bucket at step 9, so a request matching a
+challenge rule **and** a redirect rule is challenged first. A visitor who solves it holds a pass,
+which skips the challenge bucket, and reaches the redirect on the next request. For that request
+the challenge only adds a round trip in front of a redirect that was going to happen anyway.
+
+**A later release runs the redirect bucket before the challenge bucket** ([#513](https://github.com/kanopi/firewall/issues/513)).
+Those requests will then be redirected without a challenge. 2.40.0 changes nothing at runtime;
+`bin/firewall-check --lint` prints a notice for each challenge rule that can match a request a
+redirect rule also matches, and names the redirect rules:
+
+```
+  i Challenge rule "scrapers" runs before redirect rule "old-blog" for requests matching both; a later release reverses that
+```
+
+A notice never changes the exit status. What to do depends on what the pair is for:
+
+- **The redirect says where content lives** (a moved path, a retired section). Nothing to do:
+  redirecting without a challenge is what the change is for.
+- **You want the challenge in front of where visitors end up.** Challenge the destination
+  instead: a challenge rule on the path in `metadata.redirect_to` runs after the redirect in
+  either order, so a visitor is redirected, then challenged on the page they land on. This
+  only works for a destination on the same site.
+- **You want the new order now.** Add the redirect's condition, negated, to the challenge rule
+  in a `type: AND` group. The notice goes away.
+
+```yaml
+# Challenge anything calling itself a bot, except on /blog, which redirects.
+  response: challenge
+  config:
+    - type: AND
+      rules:
+        - "header.user-agent@contains:bot"
+        - "!path@starts_with:/blog"
+```
+
+The comparison is the one the warnings above use, with the same address and `metadata.sources`
+support and the same rule: it only claims an overlap it can show.
 
 ### A challenge rule beats a block rule on the same request
 

@@ -32,6 +32,7 @@ plugins:
     enable: true
 
     metadata:
+      name: rate-limiting
       # Default limits for paths not explicitly configured
       # 60 requests per minute for general traffic
       default_rate: 60

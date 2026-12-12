@@ -84,6 +84,14 @@ jobs:
           - MEMCACHED_HOST=memcached
           - MEMCACHED_PORT=11211
           - TEST_SKIP_MEMCACHED=false
+          # A second Memcached that requires SASL (#515). SASL is spoken only
+          # over the binary protocol, where a duplicate `add` answers
+          # DATA_EXISTS rather than NOT_STORED. The plain service never
+          # exercised that, and it hid a bug fixed before 2.39.0.
+          - MEMCACHED_SASL_HOST=memcached-sasl
+          - MEMCACHED_SASL_PORT=11212
+          - MEMCACHED_SASL_USERNAME=firewall
+          - MEMCACHED_SASL_PASSWORD=firewall-test
       - image: cimg/mariadb:10.6
         auth:
           username: $DOCKERHUB_USER
@@ -109,6 +117,22 @@ jobs:
       # change results without a change here. Bump both deliberately.
       - image: memcached:1.6.41
         name: memcached
+      # The same image with SASL on. It is built with --enable-sasl-pwdb, so a
+      # password file and a SASL config naming PLAIN are all it needs; both are
+      # written at start because a service container has no files of ours. The
+      # user is qualified with the server's hostname, which memcached uses as
+      # the SASL realm: a bare `firewall:` line is refused. Its own port, since
+      # the job's containers share one network.
+      - image: memcached:1.6.41
+        name: memcached-sasl
+        entrypoint:
+          - sh
+          - -c
+          - >-
+            mkdir -p /tmp/sasl
+            && printf 'mech_list: plain\n' > /tmp/sasl/memcached.conf
+            && printf 'firewall@%s:firewall-test\n' "$(hostname)" > /tmp/sasl/pwdb
+            && SASL_CONF_PATH=/tmp/sasl MEMCACHED_SASL_PWDB=/tmp/sasl/pwdb exec memcached -S -p 11212
     steps:
       - checkout
       - run:
@@ -122,8 +146,10 @@ jobs:
             # Database CLI clients
             sudo apt update
             sudo apt install mariadb-client postgresql-client
-            # libmemcached for ext-memcached, built below.
-            sudo apt install -y libmemcached-dev zlib1g-dev
+            # libmemcached for ext-memcached, built below. libsasl2-modules is
+            # the client's PLAIN mechanism: without it libmemcached reports
+            # "FAILED TO SEND AUTHENTICATION TO SERVER" to the SASL service.
+            sudo apt install -y libmemcached-dev zlib1g-dev libsasl2-dev libsasl2-modules
             # InterstitialRendererTest parse-checks the generated inline
             # scripts with `node --check`, and fails rather than skips when
             # CI is set. Conditional because the cimg images may already

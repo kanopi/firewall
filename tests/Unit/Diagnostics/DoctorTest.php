@@ -1511,11 +1511,11 @@ class DoctorTest extends AbstractTestCase
     public function testTheTallyCountsEachStatus(): void
     {
         $this->assertSame(
-            ['ok' => 2, 'warning' => 1, 'error' => 0],
-            Doctor::tally([Diagnosis::ok('a'), Diagnosis::ok('b'), Diagnosis::warning('c')])
+            ['ok' => 2, 'notice' => 1, 'warning' => 1, 'error' => 0],
+            Doctor::tally([Diagnosis::ok('a'), Diagnosis::ok('b'), Diagnosis::warning('c'), Diagnosis::notice('d')])
         );
 
-        $this->assertSame(['ok' => 0, 'warning' => 0, 'error' => 0], Doctor::tally([]));
+        $this->assertSame(['ok' => 0, 'notice' => 0, 'warning' => 0, 'error' => 0], Doctor::tally([]));
     }
 }
 

@@ -69,6 +69,24 @@ Two things follow that are worth knowing:
 
 `firewall-check --lint` reports a challenge rule whose `default_expiration_time` exceeds `challenge.ttl`, so a rule that does not do what it says shows up in CI rather than one request at a time in a log.
 
+## Where the pass is sent
+
+The pass cookie is set with `Path=/` by default, so the browser sends it with every request to the site for as long as the pass lasts. Usually that costs nothing. Behind a CDN that **keys its cache on the cookie's value**, it costs a lot: every visitor who has passed a challenge gets their own copy of every page they visit, which is a cache miss each time. Pantheon's `STYXKEY_` cookies are exactly that; see [Pantheon](../how-to/hosting.md#the-pass-cookie-and-the-cdn-cache).
+
+`challenge.cookie_path` (since 2.40.0) scopes the cookie, so the browser sends it only where challenges are:
+
+```yaml
+challenge:
+  cookie_path: /search    # sent to /search and /search/…, not to /searching or /
+```
+
+- **It has to cover every challenged page.** The pass is checked where a challenge rule matches; a page outside the path never receives it. So it suits challenge rules that share a prefix (`/search`, `/api`), and not a site with challenge rules in several unrelated places.
+- **It fails safe.** When a visitor solves a challenge for a page outside `cookie_path`, the pass is set for `/`, as without the option, and a `warning` is logged: *Pass cookie set for the whole site: the challenged page is outside challenge.cookie_path*. A pass that never came back to the page that asked for it would challenge the visitor on every request. If you see that line, widen the path or narrow the rule.
+- **It must start with `/`** and hold no spaces, commas or semicolons. Anything else stops the firewall from starting, and `bin/firewall-check --lint` reports it as an error. A trailing slash is ignored.
+- **In `mode: exception`,** set your cookie's path from `ChallengeSolvedException::getCookiePath()`; see [Error Handling](../reference/error-handling.md).
+
+The pass token is the same either way, and a pass sent in `challenge.header_name` is unaffected.
+
 ## Withdrawing a pass
 
 A pass token is stateless and HMAC-signed, so once issued it is accepted until its own `exp`. That is the property the design is built on — no shared session store, horizontal scaling for free — and it means rotating `challenge.secret` was, until 2.30.0, the only way to stop one being accepted. It re-challenges **every** legitimate visitor holding a pass in order to withdraw one.
