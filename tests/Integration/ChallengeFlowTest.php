@@ -736,6 +736,139 @@ class ChallengeFlowTest extends TestCase
     }
 
     // -------------------------------------------------------------------
+    // Math: single use and an attempt cap (#511)
+    // -------------------------------------------------------------------
+
+    /**
+     * Post one answer to a math state.
+     *
+     * @return bool
+     *   TRUE when it minted a pass, FALSE when it was refused.
+     */
+    private function postMathAnswer(Firewall $firewall, string $state, string $answer, string $ip = '10.0.0.50'): bool
+    {
+        $request = Request::create(
+            '/_firewall/challenge',
+            'POST',
+            [
+                MathChallengeProvider::STATE_FIELD => $state,
+                MathChallengeProvider::ANSWER_FIELD => $answer,
+                MathChallengeProvider::REDIRECT_FIELD => '/protected',
+                MathChallengeProvider::TTL_FIELD => '600',
+            ],
+            [],
+            [],
+            ['REMOTE_ADDR' => $ip]
+        );
+
+        try {
+            $firewall->evaluate($request);
+        } catch (ChallengeSolvedException) {
+            return true;
+        } catch (ChallengeRequiredException) {
+            return false;
+        }
+
+        $this->fail('The submission neither passed nor was refused.');
+    }
+
+    /**
+     * @param array<string, mixed> $providerOptions
+     */
+    private function configWithMathOptions(array $providerOptions): string
+    {
+        $config = Yaml::parseFile($this->configWithChallenge());
+        $config['challenge']['provider_options'] = $providerOptions;
+
+        return $this->writeConfig($config, 'math_options.yml');
+    }
+
+    public function testASolvedMathStateIsRefusedTheSecondTime(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $this->assertTrue($this->postMathAnswer($firewall, $state, $answer));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'A solved math state was accepted twice.');
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer, '203.0.113.5'), 'A solved math state was handed to another client.');
+    }
+
+    public function testTheRightAnswerAfterThreeWrongOnesIsRefused(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+        $wrong = (string) ((int) $answer + 1);
+
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        }
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'The fourth answer to one state was checked.');
+    }
+
+    public function testTheRightAnswerAfterTwoWrongOnesPasses(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+        $wrong = (string) ((int) $answer + 1);
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $wrong));
+        $this->assertTrue($this->postMathAnswer($firewall, $state, $answer));
+    }
+
+    /**
+     * Every possible sum against one state no longer finds the answer.
+     */
+    public function testGuessingEverySumAgainstOneStateFails(): void
+    {
+        $firewall = Firewall::create([$this->configWithChallenge()]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $passed = [];
+        foreach (range(2, 18) as $guess) {
+            if ($this->postMathAnswer($firewall, $state, (string) $guess)) {
+                $passed[] = $guess;
+            }
+        }
+
+        // Passes only when the answer is among the first three guesses.
+        $this->assertSame((int) $answer <= 4 ? [(int) $answer] : [], $passed);
+    }
+
+    /**
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public static function mathOptionsShapeProvider(): array
+    {
+        return [
+            'flat, for the default provider' => [['max_attempts' => 1]],
+            'nested under math' => [['math' => ['max_attempts' => 1]]],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    #[DataProvider('mathOptionsShapeProvider')]
+    public function testMaxAttemptsIsReadFromProviderOptions(array $options): void
+    {
+        $firewall = Firewall::create([$this->configWithMathOptions($options)]);
+        [$state, $answer] = $this->generateSolvedState($firewall, '10.0.0.50');
+
+        $this->assertFalse($this->postMathAnswer($firewall, $state, (string) ((int) $answer + 1)));
+        $this->assertFalse($this->postMathAnswer($firewall, $state, $answer), 'max_attempts: 1 allowed a second answer.');
+    }
+
+    public function testAnInvalidMaxAttemptsRefusesToStart(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('max_attempts');
+
+        Firewall::create([$this->configWithMathOptions(['max_attempts' => 0])]);
+    }
+
+    // -------------------------------------------------------------------
     // ALTCHA single-use solutions
     // -------------------------------------------------------------------
 

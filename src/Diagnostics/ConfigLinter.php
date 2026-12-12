@@ -1722,19 +1722,67 @@ class ConfigLinter
             return [];
         }
 
-        return [Diagnosis::warning(
+        $options = $this->mathOptions($challenge, $default);
+        $maxAttempts = $options['max_attempts'] ?? MathChallengeProvider::DEFAULT_MAX_ATTEMPTS;
+        $findings = [];
+
+        // The provider refuses to construct with it, so the firewall would not
+        // start. Said here too, so it is found before the deploy (#511).
+        if (!is_int($maxAttempts) || $maxAttempts < 1 || $maxAttempts > MathChallengeProvider::MAX_ATTEMPTS_CEILING) {
+            $findings[] = Diagnosis::error(
+                sprintf(
+                    "The math challenge's `max_attempts` must be a whole number from 1 to %d, got %s",
+                    MathChallengeProvider::MAX_ATTEMPTS_CEILING,
+                    is_scalar($maxAttempts) ? var_export($maxAttempts, true) : get_debug_type($maxAttempts)
+                ),
+                'It is how many answers one question takes before it is refused. Leave it out for the default, '
+                . MathChallengeProvider::DEFAULT_MAX_ATTEMPTS . '. The firewall will not start with this value.',
+                'plugins/challenges.md#built-in-providers'
+            );
+            $maxAttempts = MathChallengeProvider::DEFAULT_MAX_ATTEMPTS;
+        }
+
+        $findings[] = Diagnosis::warning(
             sprintf(
                 'The math challenge only stops clients that do not read the page: %s',
                 implode(', ', $rules)
             ),
             'The question is in the page, so a script that reads it and adds two numbers passes. '
+            . sprintf('Guessing is capped at %d answers per question, which only makes a guesser fetch more pages. ', $maxAttempts)
             . ($declared === null || $declared === ''
                 ? '`math` is the provider when `challenge.provider` is not set. '
                 : '')
             . 'Use `altcha` for a challenge that costs a bot real work with no third party involved: '
             . 'set `challenge.provider: altcha`, or `metadata.challenge_provider: altcha` on the rule.',
             'plugins/challenges.md#built-in-providers'
-        )];
+        );
+
+        return $findings;
+    }
+
+    /**
+     * The math provider's options, read the way `ChallengeProviderRegistry::optionsFor()` reads them.
+     *
+     * A `math:` block wins; otherwise a flat `provider_options` belongs to math
+     * only when math is the default provider.
+     *
+     * @param array<mixed> $challenge
+     *   The `challenge:` section.
+     * @param string $default
+     *   The default provider's name.
+     *
+     * @return array<mixed>
+     *   The options, or an empty array.
+     */
+    private function mathOptions(array $challenge, string $default): array
+    {
+        $options = is_array($challenge['provider_options'] ?? null) ? $challenge['provider_options'] : [];
+
+        if (is_array($options['math'] ?? null)) {
+            return $options['math'];
+        }
+
+        return $default === 'math' || ltrim($default, '\\') === MathChallengeProvider::class ? $options : [];
     }
 
     /**

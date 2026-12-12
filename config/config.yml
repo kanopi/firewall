@@ -38,8 +38,9 @@ plugins: []
 #                disable the localStorage delivery path.
 #   provider_options:
 #                Optional per-provider settings forwarded to the provider
-#                constructor. `altcha` accepts `widget_src` and
-#                `widget_integrity`; `turnstile` and `recaptcha` REQUIRE
+#                constructor. `math` accepts `max_attempts` (answers one
+#                question takes before it is refused; 1 to 20, default 3).
+#                `altcha` accepts `widget_src` and `widget_integrity`; `turnstile` and `recaptcha` REQUIRE
 #                `site_key` and `secret_key`, and `recaptcha` also takes
 #                `version` (v2 or v3). See example/config.notes.yml.
 #                Written flat, these belong to `provider` above. Once a

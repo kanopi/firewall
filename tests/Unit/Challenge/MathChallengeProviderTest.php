@@ -6,6 +6,7 @@ namespace Kanopi\Firewall\Tests\Unit\Challenge;
 
 use Kanopi\Firewall\Challenge\MathChallengeProvider;
 use Kanopi\Firewall\Challenge\TokenManager;
+use Kanopi\Firewall\Exception\ConfigurationException;
 use Kanopi\Firewall\Tests\Unit\AbstractTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\HttpFoundation\Request;
@@ -95,10 +96,10 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $provider = new MathChallengeProvider($tokenManager);
 
         [$state, $answer] = $this->renderAndExtractSolution($provider);
-        [$exp, $signature] = explode('.', $state, 2);
+        [$exp, $salt, $tag, $signature] = explode('.', $state, 4);
 
-        // Push the expiry out: the signature covers it, so it no longer matches.
-        $tampered = ((int) $exp + 3600) . '.' . $signature;
+        // Push the expiry out: the tag and signature cover it, so neither matches.
+        $tampered = ((int) $exp + 3600) . '.' . $salt . '.' . $tag . '.' . $signature;
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($tampered, $answer)));
     }
@@ -110,7 +111,7 @@ final class MathChallengeProviderTest extends AbstractTestCase
 
         // Hand-craft an expired (but properly signed) state.
         $exp = (string) (time() - 60);
-        $expired = $exp . '.' . $tokenManager->sign('math|5|' . $exp);
+        $expired = $this->craftState($tokenManager, $exp, 'salt', '5');
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($expired, '5')));
     }
@@ -129,8 +130,9 @@ final class MathChallengeProviderTest extends AbstractTestCase
         [$state, $answer] = $this->renderAndExtractSolution($provider);
 
         $this->assertStringNotContainsString('|', $state);
-        [$exp, ] = explode('.', $state, 2);
+        [$exp, $salt] = explode('.', $state, 3);
         $this->assertNotSame($answer, $exp);
+        $this->assertNotSame($answer, $salt);
 
         foreach (preg_split('/[.|]/', $state) ?: [] as $segment) {
             if ($segment === $answer) {
@@ -176,9 +178,155 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $provider = new MathChallengeProvider($tokenManager);
 
         $exp = (string) (time() + 300);
-        $state = $exp . '.' . $tokenManager->sign('14|' . $exp);
+        $state = $exp . '.salt.' . $tokenManager->sign('math-state|' . $exp . '|salt')
+            . '.' . $tokenManager->sign('14|' . $exp . '|salt');
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, '14')));
+    }
+
+    /**
+     * An interstitial rendered before #511 is refused once, like one from before #487.
+     *
+     * Its state is `exp.signature`, correctly signed in that format.
+     */
+    public function testAStateInThePre511FormatIsRefused(): void
+    {
+        $tokenManager = new TokenManager(self::SECRET);
+        $provider = new MathChallengeProvider($tokenManager);
+
+        $exp = (string) (time() + 300);
+        $legacy = $exp . '.' . $tokenManager->sign('math|14|' . $exp);
+
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($legacy, '14')));
+        $this->assertNull($provider->getAttemptReceipt($this->makeSubmissionRequest($legacy, '14')));
+    }
+
+    /**
+     * No two renders share a state, so spending one never refuses another (#511).
+     */
+    public function testEveryRenderHasItsOwnState(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+
+        $states = [];
+        for ($i = 0; $i < 20; ++$i) {
+            [$states[]] = $this->renderAndExtractSolution($provider);
+        }
+
+        $this->assertCount(20, array_unique($states));
+    }
+
+    public function testASolvedStateHasAReceiptToSpend(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+        [$state, $answer] = $this->renderAndExtractSolution($provider);
+        [$exp, $salt] = explode('.', $state, 3);
+
+        $request = $this->makeSubmissionRequest($state, $answer);
+
+        $this->assertSame(['id' => 'math|' . $exp . '.' . $salt, 'expires' => (int) $exp], $provider->getSolutionReceipt($request));
+    }
+
+    /**
+     * Attempts are counted per state, whatever the answer.
+     */
+    public function testAttemptsAreCountedAgainstTheStateNotTheAnswer(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+        [$state, $answer] = $this->renderAndExtractSolution($provider);
+
+        $right = $provider->getAttemptReceipt($this->makeSubmissionRequest($state, $answer));
+        $wrong = $provider->getAttemptReceipt($this->makeSubmissionRequest($state, '99'));
+
+        $this->assertNotNull($right);
+        $this->assertSame($right, $wrong);
+    }
+
+    /**
+     * A state this firewall did not issue writes no counter.
+     *
+     * The salt is the client's to change, so without the tag a script could
+     * post a new salt every time and fill the store with counters.
+     */
+    public function testAStateWithAForgedTagHasNoAttemptReceipt(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+        [$state, $answer] = $this->renderAndExtractSolution($provider);
+        [$exp, , $tag, $signature] = explode('.', $state, 4);
+
+        $forged = $exp . '.another-salt.' . $tag . '.' . $signature;
+
+        $this->assertNull($provider->getAttemptReceipt($this->makeSubmissionRequest($forged, $answer)));
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($forged, $answer)));
+    }
+
+    public function testAStateWithAnEmptySaltIsRefused(): void
+    {
+        $tokenManager = new TokenManager(self::SECRET);
+        $provider = new MathChallengeProvider($tokenManager);
+
+        $state = $this->craftState($tokenManager, (string) (time() + 300), '', '7');
+
+        $this->assertNull($provider->getAttemptReceipt($this->makeSubmissionRequest($state, '7')));
+        $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, '7')));
+    }
+
+    public function testMaxAttemptsDefaultsToThree(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET));
+
+        $this->assertSame(MathChallengeProvider::DEFAULT_MAX_ATTEMPTS, $provider->getMaxAttempts());
+        $this->assertSame(3, $provider->getMaxAttempts());
+    }
+
+    public function testMaxAttemptsIsConfigurable(): void
+    {
+        $provider = new MathChallengeProvider(new TokenManager(self::SECRET), ['max_attempts' => 5]);
+
+        $this->assertSame(5, $provider->getMaxAttempts());
+        $this->assertStringContainsString('var attemptsLeft = 5;', $this->render($provider));
+    }
+
+    /**
+     * @return array<string, array{0: mixed, 1: string}>
+     */
+    public static function invalidMaxAttemptsProvider(): array
+    {
+        return [
+            'zero' => [0, 'got 0'],
+            'above the ceiling' => [21, 'got 21'],
+            'negative' => [-1, 'got -1'],
+            'a string' => ['3', 'got string'],
+            'a float' => [2.5, 'got float'],
+        ];
+    }
+
+    #[DataProvider('invalidMaxAttemptsProvider')]
+    public function testAnInvalidMaxAttemptsIsRefused(mixed $value, string $said): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage($said);
+
+        new MathChallengeProvider(new TokenManager(self::SECRET), ['max_attempts' => $value]);
+    }
+
+    /**
+     * A state in the current format, signed over exactly what verification recomputes.
+     */
+    private function craftState(TokenManager $tokenManager, string $exp, string $salt, string $answer): string
+    {
+        return $exp . '.' . $salt
+            . '.' . $tokenManager->sign('math-state|' . $exp . '|' . $salt)
+            . '.' . $tokenManager->sign('math|' . $answer . '|' . $exp . '|' . $salt);
+    }
+
+    private function render(MathChallengeProvider $provider): string
+    {
+        return $provider->renderInterstitial($this->getRequest('10.0.0.5'), [
+            'submit_url' => '/_firewall/challenge',
+            'redirect_to' => '/x',
+            'ttl' => '60',
+        ]);
     }
 
     /**
@@ -229,7 +377,7 @@ final class MathChallengeProviderTest extends AbstractTestCase
     }
 
     /**
-     * States that are not `exp.signature` with a whole-number expiry.
+     * Expiries that are not a whole number in the future.
      *
      * @return array<string, array{0: string}>
      */
@@ -239,6 +387,7 @@ final class MathChallengeProviderTest extends AbstractTestCase
             'empty expiry' => [''],
             'expiry is not a number' => ['soon'],
             'signed expiry carries a separator' => ['7|9999999999'],
+            'expired' => ['1'],
             'negative expiry' => ['-9999999999'],
         ];
     }
@@ -256,9 +405,10 @@ final class MathChallengeProviderTest extends AbstractTestCase
         $tokenManager = new TokenManager(self::SECRET);
         $provider = new MathChallengeProvider($tokenManager);
 
-        $state = $data . '.' . $tokenManager->sign('math|7|' . $data);
+        $state = $this->craftState($tokenManager, $data, 'salt', '7');
 
         $this->assertFalse($provider->verifySolution($this->makeSubmissionRequest($state, '7')));
+        $this->assertNull($provider->getAttemptReceipt($this->makeSubmissionRequest($state, '7')));
     }
 
     /**

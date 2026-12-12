@@ -107,7 +107,7 @@ Rate-limit counters are stored separately, under the RateLimit plugin's own meta
 | `audience` | string | provider name | `aud` claim, to scope tokens between instances | [Scoping tokens](../plugins/challenges.md#scoping-tokens-across-instances) |
 | `passes_valid_from` | int or date | *unset* | Refuse every pass issued before this moment. One value, no storage | [Withdrawing a pass](../plugins/challenges.md#a-line-in-time-challengepasses_valid_from) |
 | `revocable` | bool | `false` | Consult the per-nonce revocation list, at one storage read per valid pass | [Withdrawing a pass](../plugins/challenges.md#one-pass-challengerevocable) |
-| `provider_options` | map | `[]` | Per-provider settings, keyed by provider name | [Challenges](../plugins/challenges.md) |
+| `provider_options` | map | `[]` | Per-provider settings, keyed by provider name. `math` takes `max_attempts` (1 to 20, default `3`): answers one question accepts before it is refused | [Challenges](../plugins/challenges.md#built-in-providers) |
 
 ## `plugins:` — one entry
 

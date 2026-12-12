@@ -293,7 +293,7 @@ so these don't apply to it.
 
 A stateless provider verifies a solution purely from the posted payload, so the same payload keeps verifying until it expires. For a proof-of-work challenge that quietly defeats the point: an attacker solves one challenge and hands the payload to as many clients as they like, each minting its own IP-bound pass token, and the per-solve cost is amortised to nothing.
 
-Providers can opt out of that by implementing `Kanopi\Firewall\Challenge\SingleUseSolutionInterface`, which hands the firewall an identifier for the solution in the current request. The firewall records it in the configured storage backend and refuses any later submission carrying the same identifier. `altcha` implements this; a solved payload is accepted exactly once.
+Providers can opt out of that by implementing `Kanopi\Firewall\Challenge\SingleUseSolutionInterface`, which hands the firewall an identifier for the solution in the current request. The firewall records it in the configured storage backend and refuses any later submission carrying the same identifier. `altcha` and, since 2.40.0, `math` implement this; a solved payload is accepted exactly once.
 
 Two consequences worth knowing:
 
@@ -304,7 +304,14 @@ Two consequences worth knowing:
 - **A cached interstitial breaks this for everyone.** A cache that serves one copy of the interstitial gives every visitor to that URL the same challenge. The first to solve it spends it, and everyone after is refused and sent back to the same cached page. The firewall sends `Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0`, with `Pragma`, `Expires`, `Surrogate-Control` and `CDN-Cache-Control`, on every response it writes, because some CDNs (Pantheon's Global CDN among them) cache a response marked only `no-store`. If a spent solution comes back from a *different* client, the firewall logs a `warning` saying the challenge page is probably being cached. In `mode: exception`, send `Kanopi\Firewall\Utility\NoStore::HEADERS` yourself; see [Error Handling](../reference/error-handling.md).
 - **One submission at a time.** The interstitial ignores Continue while a submission is in flight, so a double click can't post the same solution twice.
 
-`math` deliberately does **not** implement it: its state is an expiry signed together with the answer, and with only seventeen possible answers two visitors served in the same second routinely share one, so treating that value as single-use would reject legitimate solvers.
+Before 2.40.0 `math` did not implement it: its state was an expiry signed together with the answer, and with only seventeen possible answers two visitors served in the same second routinely shared one, so spending it would have refused legitimate solvers. Its state now carries a random salt per render, so no two are the same (#511).
+
+### A cap on answers per challenge
+
+A challenge with a small answer space can be passed by guessing. Providers that implement `Kanopi\Firewall\Challenge\AttemptLimitedSolutionInterface` hand the firewall an identifier for the challenge being answered and a number of answers it accepts; the firewall counts answers in storage and refuses the next one **without checking it**, right or wrong. `math` implements this, with a default of three (see [`max_attempts`](#built-in-providers)).
+
+Each answer is counted before it is checked, by claiming one numbered record with the same atomic `add()` that spends a solution, so posting every guess at once gets no more of them checked than posting them one after another. A storage without `add()` gets a check-then-write per record, which still caps guesses sent in sequence. Records expire with the challenge. The refusal is logged and dispatched as `ChallengeFailed` with the reason `too_many_attempts`.
+
 
 ## Per-plugin providers
 
@@ -441,7 +448,23 @@ Which to pick is mostly a question of what you are willing to depend on:
 
 - **`math`** — asks "What is A + B?" with single-digit operands. No JS bundle, no external script load, trivial for a human, and nearly as trivial for a script: the question is in the page, so anything that parses the page can answer it. It stops clients that never read the page, and nothing else. It is the default when `challenge.provider` is not set, and `bin/firewall-check --lint` warns about every rule it answers; prefer `altcha`.
 
-  The answer is never in the page. The hidden `challenge_state` field is the expiry plus an HMAC over the answer and the expiry, keyed with `challenge.secret`, and verification recomputes that HMAC from the posted answer. Before 2.39.0 the state carried the answer itself, so a script could post it back without reading the question (#487). An interstitial rendered by an earlier version is refused once after the upgrade, and the visitor is asked again.
+  The answer is never in the page. The hidden `challenge_state` field is the expiry, a random salt, an HMAC over the expiry and salt, and an HMAC over the answer, expiry and salt, all keyed with `challenge.secret`; verification recomputes the last from the posted answer. Before 2.39.0 the state carried the answer itself, so a script could post it back without reading the question (#487).
+
+  Since 2.40.0 a question is also limited, through the firewall's storage (#511):
+
+  - **Single use.** A solved question is spent, so it cannot be posted again or handed to another client. See [Single-use solutions](#single-use-solutions).
+  - **Three answers.** A question takes at most `max_attempts` answers, right or wrong, and refuses the next without checking it. With at most 17 possible sums, guessing every one now means fetching a new page every three guesses instead of 17 posts against one. A visitor who uses them up is sent back for a new question automatically.
+
+  ```yaml
+  challenge:
+    provider: math
+    provider_options:
+      max_attempts: 3   # 1 to 20; the default. Nested form: provider_options: { math: { max_attempts: 3 } }
+  ```
+
+  `max_attempts` follows the same rule as every provider option: a flat value belongs to `challenge.provider`, and once a rule names a different provider, use the nested `math:` block (see [Options for more than one provider](#options-for-more-than-one-provider)). A value outside 1 to 20 stops the firewall from starting, and `bin/firewall-check --lint` reports it as an error.
+
+  An interstitial rendered by an earlier version is refused once after the upgrade, and the visitor is asked again.
 - **`altcha`** — embeds the [ALTCHA](https://altcha.org/docs/v2/) v2 widget with a pre-computed challenge (no server round-trip to fetch one). The visitor's browser brute-forces `SHA-256(salt + N) == challenge`; the salt embeds an expiry and the challenge is HMAC-signed with `challenge.secret`, so the server stays stateless. Privacy-respecting, and imposes a per-solve CPU cost on bots. Solved challenges are single-use — see [Single-use solutions](#single-use-solutions).
 
   The widget script is pinned to an exact version and served with a Subresource Integrity digest. To self-host it, or to serve it from a host your CSP already allows, set both options — supplying `widget_src` without `widget_integrity` emits no `integrity` attribute, since a digest that does not match the bytes would block the script entirely:
