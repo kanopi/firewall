@@ -1351,6 +1351,52 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * `challenge.status_code` is checked as the firewall checks it (#531).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: bool}>
+     */
+    public static function statusCodeLintProvider(): array
+    {
+        return [
+            'unset' => [[], false],
+            '200' => [['status_code' => 200], false],
+            '429' => [['status_code' => 429], false],
+            '503' => [['status_code' => 503], false],
+            'any other status' => [['status_code' => 418], false],
+            'the lowest' => [['status_code' => 100], false],
+            'the highest' => [['status_code' => 599], false],
+            'below the range' => [['status_code' => 99], true],
+            'above the range' => [['status_code' => 600], true],
+            'a string' => [['status_code' => '429'], true],
+            'a list' => [['status_code' => [429]], true],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     */
+    #[DataProvider('statusCodeLintProvider')]
+    public function testAnUnusableStatusCodeIsAnError(array $challenge, bool $reported): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['provider' => 'altcha', 'secret' => str_repeat('k', 40)],
+            'plugins' => [[
+                'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                'response' => 'challenge',
+                'enable' => true,
+                'metadata' => ['name' => 'search'],
+                'config' => ['path@starts_with:/search'],
+            ]],
+        ]);
+
+        $this->assertSame($reported ? ['`challenge.status_code` cannot be used'] : [], $this->titles($findings, Diagnosis::ERROR));
+        if ($reported) {
+            $this->assertStringContainsString('an integer from 100 to 599', (string) $this->findingFor($findings, '`challenge.status_code`'));
+        }
+    }
+
+    /**
      * Where `max_attempts` is read from, and what is wrong with it (#511).
      *
      * @return array<string, array{0: array<string, mixed>, 1: ?string, 2: int}>

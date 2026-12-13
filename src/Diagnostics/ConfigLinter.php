@@ -1560,6 +1560,19 @@ class ConfigLinter
             }
         }
 
+        // The same check, for the status the interstitial is sent with (#531).
+        if (array_key_exists('status_code', $challenge)) {
+            try {
+                Firewall::challengeStatusCode($challenge['status_code']);
+            } catch (ConfigurationException $configurationException) {
+                $findings[] = Diagnosis::error(
+                    '`challenge.status_code` cannot be used',
+                    $configurationException->getMessage() . ' The firewall refuses to start with it while any rule uses `response: challenge`.',
+                    'plugins/challenges.md#the-status-it-is-sent-with'
+                );
+            }
+        }
+
         return $findings;
     }
 

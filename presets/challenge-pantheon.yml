@@ -54,6 +54,18 @@
 #
 #   See docs/how-to/hosting.md, "The pass cookie and the CDN cache".
 #
+# THE STATUS AND VISIT BILLING (#531)
+#   Pantheon counts a visit for each IP address and user agent that gets a
+#   200-level response from PHP, and not for 400-level ones. The interstitial is
+#   a 200 unless you say otherwise, so every rotating-proxy address served one
+#   is a billed visit. This preset leaves the status alone, so including it
+#   changes nothing for sites already using it. To stop the bill:
+#
+#       challenge:
+#         status_code: 429
+#
+#   See docs/how-to/hosting.md, "Challenges and visit billing".
+#
 # Safe to include off Pantheon: the cookie name works anywhere, and nothing here
 # reads Pantheon's environment.
 

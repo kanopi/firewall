@@ -626,6 +626,94 @@ class ChallengeFlowTest extends TestCase
     }
 
     // -------------------------------------------------------------------
+    // challenge.status_code (#531)
+    // -------------------------------------------------------------------
+
+    /**
+     * Have the firewall challenge a request, and return what it threw.
+     *
+     * @param mixed $statusCode
+     *   The value, or NULL to leave the key out.
+     */
+    private function challengeWithStatus(mixed $statusCode): ChallengeRequiredException
+    {
+        $config = Yaml::parseFile($this->configWithChallenge());
+        if ($statusCode !== null) {
+            $config['challenge']['status_code'] = $statusCode;
+        }
+
+        $firewall = Firewall::create([$this->writeConfig($config, 'status_code.yml')]);
+
+        try {
+            $firewall->evaluate($this->blockedRequest('10.0.0.50'));
+        } catch (ChallengeRequiredException $e) {
+            return $e;
+        }
+
+        $this->fail('Expected ChallengeRequiredException');
+    }
+
+    public function testTheInterstitialIsA200WithNoRetryAfterByDefault(): void
+    {
+        $e = $this->challengeWithStatus(null);
+
+        $this->assertSame(200, $e->getStatusCode());
+        $this->assertSame(0, $e->getRetryAfter());
+    }
+
+    /**
+     * @return array<string, array{0: int, 1: int}>
+     */
+    public static function statusCodeProvider(): array
+    {
+        return [
+            '200, set explicitly' => [200, 0],
+            '403: forbidden, nothing to retry' => [403, 0],
+            '429: come back later' => [429, 60],
+            '503: come back later' => [503, 60],
+            'any other status: no Retry-After' => [418, 0],
+            'a server error' => [500, 0],
+            'the lowest status' => [100, 0],
+            'the highest status' => [599, 0],
+        ];
+    }
+
+    #[DataProvider('statusCodeProvider')]
+    public function testTheConfiguredStatusAndRetryAfterReachTheHost(int $status, int $retryAfter): void
+    {
+        $e = $this->challengeWithStatus($status);
+
+        $this->assertSame($status, $e->getStatusCode());
+        $this->assertSame($retryAfter, $e->getRetryAfter());
+        $this->assertNotSame('', $e->renderInterstitial($this->blockedRequest('10.0.0.50')), 'The page has to be there to solve, whatever the status.');
+    }
+
+    /**
+     * @return array<string, array{0: mixed}>
+     */
+    public static function invalidStatusCodeProvider(): array
+    {
+        return [
+            'below the range' => [99],
+            'above the range' => [600],
+            'negative' => [-200],
+            'a string' => ['429'],
+            'a float' => [429.0],
+            'a list' => [[429]],
+            'zero' => [0],
+        ];
+    }
+
+    #[DataProvider('invalidStatusCodeProvider')]
+    public function testAnUnusableStatusCodeRefusesToStart(mixed $statusCode): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('challenge.status_code');
+
+        $this->challengeWithStatus($statusCode);
+    }
+
+    // -------------------------------------------------------------------
     // challenge.cookie_path (#514)
     // -------------------------------------------------------------------
 

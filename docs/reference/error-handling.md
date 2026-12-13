@@ -241,9 +241,14 @@ try {
     // No valid token, or a wrong answer. Serve the interstitial again.
     // The exception carries the provider and the full render context, so
     // this cannot be assembled wrongly — see the warning below.
-    return new Response($e->renderInterstitial($request), 200, [
-        'Content-Type' => 'text/html; charset=utf-8',
-    ] + NoStore::HEADERS);
+    // The status is challenge.status_code (200 unless configured); 429 and
+    // 503 come with a Retry-After.
+    $headers = ['Content-Type' => 'text/html; charset=utf-8'] + NoStore::HEADERS;
+    if ($e->getRetryAfter() > 0) {
+        $headers['Retry-After'] = (string) $e->getRetryAfter();
+    }
+
+    return new Response($e->renderInterstitial($request), $e->getStatusCode(), $headers);
 } catch (FirewallBlockedException $e) {
     $headers = ['Content-Type' => $e->getContentType()] + NoStore::HEADERS;
 
