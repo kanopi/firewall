@@ -136,7 +136,8 @@ class ChallengeRequiredException extends FirewallException
     /**
      * Seconds to send as `Retry-After`, or 0 for none (#531).
      *
-     * Set with a 429 or 503 status, which mean "come back later".
+     * Set with a 429 or 503 status, which mean "come back later", to
+     * `challenge.retry_after`: 60 unless configured, and 0 when it is 0 (#530).
      *
      * @return int
      *   Seconds, or 0.

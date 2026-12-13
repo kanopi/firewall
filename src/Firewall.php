@@ -502,6 +502,7 @@ final class Firewall
             'cookie_name' => 'fw_challenge_pass',
             'cookie_path' => '/',
             'status_code' => 200,
+            'retry_after' => self::CHALLENGE_RETRY_AFTER,
             'header_name' => 'X-Firewall-Challenge',
             'path' => '/_firewall/challenge',
             'provider_options' => [],
@@ -528,6 +529,7 @@ final class Firewall
 
         $challengeConfig['cookie_path'] = self::challengeCookiePath($challengeConfig['cookie_path'] ?? '/');
         $challengeConfig['status_code'] = self::challengeStatusCode($challengeConfig['status_code'] ?? 200);
+        $challengeConfig['retry_after'] = self::challengeRetryAfterSeconds($challengeConfig['retry_after'] ?? self::CHALLENGE_RETRY_AFTER);
 
         // Refused here rather than left for the page to drop, so a typo in a
         // key, or CSS that would break out of the style block, is found at
@@ -641,19 +643,53 @@ final class Firewall
     }
 
     /**
+     * Read `challenge.retry_after`, refusing anything but a whole number of seconds (#530).
+     *
+     * 0 sends no `Retry-After` at all. Any positive value is the site's choice:
+     * a larger one asks a crawler that honours it to stay away longer, and a
+     * person who reloads is never made to wait, because a browser ignores it.
+     *
+     * @param mixed $seconds
+     *   The configured value.
+     *
+     * @return int
+     *   Seconds, 0 for no header.
+     *
+     * @throws ConfigurationException
+     *   When it is not an integer of 0 or more.
+     */
+    public static function challengeRetryAfterSeconds(mixed $seconds): int
+    {
+        if (!is_int($seconds) || $seconds < 0) {
+            throw new ConfigurationException(sprintf(
+                '`challenge.retry_after` must be a whole number of seconds, 0 or more, got %s. Use 0 to send no Retry-After, or leave it out for %d.',
+                is_scalar($seconds) ? var_export($seconds, true) : get_debug_type($seconds),
+                self::CHALLENGE_RETRY_AFTER
+            ));
+        }
+
+        return $seconds;
+    }
+
+    /**
      * `Retry-After`, in seconds, for a challenge served with `$status`.
      *
-     * Sent with 429 and 503, which mean "come back later", and not with 200 or
-     * 403, which don't. Sixty seconds, the value the WordPress plugin already
-     * sends with its 503: long enough that a crawler honouring it backs off,
-     * short enough that a person who reloads isn't told to wait.
+     * Sent with 429 and 503, which mean "come back later", and not with any
+     * other status, which doesn't. `$seconds` is `challenge.retry_after`
+     * (#530): 60 unless configured, the value the WordPress plugin already sends
+     * with its 503, and 0 to send none.
+     *
+     * @param int $status
+     *   The status the interstitial is sent with.
+     * @param int $seconds
+     *   `challenge.retry_after`.
      *
      * @return int
      *   Seconds, or 0 for no header.
      */
-    public static function challengeRetryAfter(int $status): int
+    public static function challengeRetryAfter(int $status, int $seconds = self::CHALLENGE_RETRY_AFTER): int
     {
-        return in_array($status, [429, 503], true) ? self::CHALLENGE_RETRY_AFTER : 0;
+        return in_array($status, [429, 503], true) ? $seconds : 0;
     }
 
     /**
@@ -2862,7 +2898,10 @@ final class Firewall
         // Read once and handed to both paths, so a host in `mode: exception`
         // sends what this would have (#531).
         $statusCode = is_int($this->challengeConfig['status_code'] ?? null) ? $this->challengeConfig['status_code'] : 200;
-        $retryAfter = self::challengeRetryAfter($statusCode);
+        $retryAfter = self::challengeRetryAfter(
+            $statusCode,
+            is_int($this->challengeConfig['retry_after'] ?? null) ? $this->challengeConfig['retry_after'] : self::CHALLENGE_RETRY_AFTER
+        );
 
         // Warning, matching a block (#490). It was `notice`, below the database
         // handler's default level, so on a site that relies on challenges the
@@ -3164,7 +3203,8 @@ final class Firewall
     public const CHALLENGE_STATUS_MAX = 599;
 
     /**
-     * `Retry-After` sent with a challenge served as 429 or 503, in seconds.
+     * `Retry-After` sent with a challenge served as 429 or 503, in seconds,
+     * unless `challenge.retry_after` says otherwise (#530).
      */
     public const CHALLENGE_RETRY_AFTER = 60;
 

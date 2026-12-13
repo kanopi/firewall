@@ -1397,6 +1397,47 @@ class ConfigLinterTest extends AbstractTestCase
     }
 
     /**
+     * `challenge.retry_after` is checked as the firewall checks it (#530).
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: bool}>
+     */
+    public static function retryAfterLintProvider(): array
+    {
+        return [
+            'unset' => [[], false],
+            'zero' => [['retry_after' => 0], false],
+            'five minutes' => [['retry_after' => 300], false],
+            'negative' => [['retry_after' => -1], true],
+            'a string' => [['retry_after' => '60'], true],
+            'a float' => [['retry_after' => 1.5], true],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $challenge
+     */
+    #[DataProvider('retryAfterLintProvider')]
+    public function testAnUnusableRetryAfterIsAnError(array $challenge, bool $reported): void
+    {
+        $findings = $this->lint([
+            'global' => ['mode' => 'block'],
+            'challenge' => $challenge + ['provider' => 'altcha', 'secret' => str_repeat('k', 40), 'status_code' => 429],
+            'plugins' => [[
+                'plugin' => 'Kanopi\\Firewall\\Plugins\\Url',
+                'response' => 'challenge',
+                'enable' => true,
+                'metadata' => ['name' => 'search'],
+                'config' => ['path@starts_with:/search'],
+            ]],
+        ]);
+
+        $this->assertSame($reported ? ['`challenge.retry_after` cannot be used'] : [], $this->titles($findings, Diagnosis::ERROR));
+        if ($reported) {
+            $this->assertStringContainsString('0 or more', (string) $this->findingFor($findings, '`challenge.retry_after`'));
+        }
+    }
+
+    /**
      * Where `max_attempts` is read from, and what is wrong with it (#511).
      *
      * @return array<string, array{0: array<string, mixed>, 1: ?string, 2: int}>

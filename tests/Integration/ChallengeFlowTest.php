@@ -635,11 +635,14 @@ class ChallengeFlowTest extends TestCase
      * @param mixed $statusCode
      *   The value, or NULL to leave the key out.
      */
-    private function challengeWithStatus(mixed $statusCode): ChallengeRequiredException
+    private function challengeWithStatus(mixed $statusCode, mixed $retryAfter = null): ChallengeRequiredException
     {
         $config = Yaml::parseFile($this->configWithChallenge());
         if ($statusCode !== null) {
             $config['challenge']['status_code'] = $statusCode;
+        }
+        if ($retryAfter !== null) {
+            $config['challenge']['retry_after'] = $retryAfter;
         }
 
         $firewall = Firewall::create([$this->writeConfig($config, 'status_code.yml')]);
@@ -711,6 +714,57 @@ class ChallengeFlowTest extends TestCase
         $this->expectExceptionMessage('challenge.status_code');
 
         $this->challengeWithStatus($statusCode);
+    }
+
+    // -------------------------------------------------------------------
+    // challenge.retry_after (#530)
+    // -------------------------------------------------------------------
+
+    /**
+     * @return array<string, array{0: int, 1: int, 2: int}>
+     */
+    public static function retryAfterProvider(): array
+    {
+        return [
+            '429, longer' => [429, 300, 300],
+            '503, shorter' => [503, 5, 5],
+            '429, none' => [429, 0, 0],
+            '503, none' => [503, 0, 0],
+            '403 never carries it' => [403, 300, 0],
+            '200 never carries it' => [200, 300, 0],
+        ];
+    }
+
+    #[DataProvider('retryAfterProvider')]
+    public function testTheConfiguredRetryAfterReachesTheHost(int $status, int $configured, int $expected): void
+    {
+        $e = $this->challengeWithStatus($status, $configured);
+
+        $this->assertSame($status, $e->getStatusCode());
+        $this->assertSame($expected, $e->getRetryAfter());
+    }
+
+    /**
+     * @return array<string, array{0: mixed}>
+     */
+    public static function invalidRetryAfterProvider(): array
+    {
+        return [
+            'negative' => [-1],
+            'a string' => ['60'],
+            'a float' => [1.5],
+            'a list' => [[60]],
+            'true' => [true],
+        ];
+    }
+
+    #[DataProvider('invalidRetryAfterProvider')]
+    public function testAnUnusableRetryAfterRefusesToStart(mixed $retryAfter): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('challenge.retry_after');
+
+        $this->challengeWithStatus(429, $retryAfter);
     }
 
     // -------------------------------------------------------------------

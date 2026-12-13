@@ -1573,6 +1573,18 @@ class ConfigLinter
             }
         }
 
+        if (array_key_exists('retry_after', $challenge)) {
+            try {
+                Firewall::challengeRetryAfterSeconds($challenge['retry_after']);
+            } catch (ConfigurationException $configurationException) {
+                $findings[] = Diagnosis::error(
+                    '`challenge.retry_after` cannot be used',
+                    $configurationException->getMessage() . ' The firewall refuses to start with it while any rule uses `response: challenge`.',
+                    'plugins/challenges.md#the-status-it-is-sent-with'
+                );
+            }
+        }
+
         return $findings;
     }
 

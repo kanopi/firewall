@@ -209,10 +209,11 @@ address served an interstitial is a visit. Send it as a 429 instead:
 
 ```yaml
 challenge:
-  status_code: 429              # adds Retry-After: 60
+  status_code: 429              # adds Retry-After: 60; set retry_after to change it
 ```
 
-People still see the page and solve it; browsers render it whatever the status. Crawlers back off,
+People still see the page and solve it in a browser; some embedded webviews in other apps show
+their own error for a non-2xx response instead. Crawlers back off,
 and one that keeps getting 429s drops the URL from its index, so keep the search engines you want
 out of your challenge rules. `403` also isn't billed. Pantheon's page doesn't say how it counts a
 `503`, which is what the WordPress plugin sends. See

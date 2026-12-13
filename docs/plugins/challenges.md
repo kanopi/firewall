@@ -109,12 +109,22 @@ Any status from 100 to 599 is accepted. These are the ones that make sense for a
 
 What to weigh:
 
-- **People are unaffected.** Browsers render the page whatever the status, so a visitor still sees the challenge, solves it and gets the pass. The status affects only the interstitial; once a visitor has passed, they get the site's own responses.
+- **Most people are unaffected.** Desktop and mobile browsers show the page with a 4xx or 5xx status, so a visitor still sees the challenge, solves it and gets the pass. Some clients don't: an embedded webview in another app, or a client that treats any non-2xx response as an error, may show its own error instead, and that visitor can't solve the challenge. If your challenge rules can catch people using such an app, test it, or keep 200. The status affects only the interstitial; once a visitor has passed, they get the site's own responses.
 - **Crawlers read the status.** A 403 says forbidden. A 429 or 503 says come back later, and a crawler that keeps getting one slows down and eventually drops the URL from its index. That's what you want for the bots you challenge. But a challenge rule that catches a search engine you want indexed now does that harm sooner than a 200 interstitial would, so check that your challenge rules leave those crawlers out.
 - **Check your CDN or proxy.** One in front of the site may treat a non-2xx response differently: replace the body with an error page of its own, or retry it. The interstitial is already sent with `Cache-Control: no-store`. Pass a challenge once through the real stack after changing the status.
 - **429 is the usual choice** for a bot-facing challenge: it's a 400-level response, so Pantheon doesn't bill it, and it carries `Retry-After`. The WordPress plugin's `exception` mode sends 503 with `Retry-After: 60`; set `503` to match it exactly.
 
-`Retry-After` is 60 seconds, sent with 429 and 503 only. Anything that isn't an integer from 100 to 599 stops the firewall from starting, and `bin/firewall-check --lint` reports it as an error.
+`Retry-After` is sent with 429 and 503 only, and is 60 seconds unless `challenge.retry_after` says otherwise:
+
+```yaml
+challenge:
+  status_code: 503
+  retry_after: 300    # seconds; 0 sends no Retry-After
+```
+
+A larger value asks a crawler that honours it to stay away longer. A browser ignores it, so a person who reloads isn't made to wait. It has to be a whole number of seconds, 0 or more.
+
+For `status_code`, anything that isn't an integer from 100 to 599 stops the firewall from starting, and `bin/firewall-check --lint` reports it as an error.
 
 Other statuses are allowed but can break the challenge, so test one before you rely on it:
 
