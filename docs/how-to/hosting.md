@@ -193,6 +193,33 @@ scopes its cookie to one directory with the same `path` argument. It hasn't been
 Pantheon environment; check `Age` and `X-Cache` on a page outside the path after passing a
 challenge if you want to confirm it for your site.
 
+### Challenges and visit billing
+
+Pantheon bills by visits: each IP address and user agent that gets a 200-level response from PHP
+counts once a day. 400-level responses don't count:
+
+> Client errors are returned as 400-level responses, and do not count as part of plan traffic
+> limits.
+>
+> — [Pantheon: Measuring Site Traffic](https://docs.pantheon.io/guides/account-mgmt/traffic/measure)
+
+The interstitial is a 200 by default, so a challenge stops a bot without stopping the bill. Under
+a crawl from rotating residential proxies, where every request comes from a new address, each
+address served an interstitial is a visit. Send it as a 429 instead:
+
+```yaml
+challenge:
+  status_code: 429              # adds Retry-After: 60
+```
+
+People still see the page and solve it; browsers render it whatever the status. Crawlers back off,
+and one that keeps getting 429s drops the URL from its index, so keep the search engines you want
+out of your challenge rules. `403` also isn't billed. Pantheon's page doesn't say how it counts a
+`503`, which is what the WordPress plugin sends. See
+[The status it is sent with](../plugins/challenges.md#the-status-it-is-sent-with) for the
+trade-offs. `challenge-pantheon.yml` doesn't set this, so including it changes nothing on sites
+that already use it.
+
 ## Plain nginx + php-fpm
 
 The baseline every other host varies from. Nothing is in front unless you put it there:

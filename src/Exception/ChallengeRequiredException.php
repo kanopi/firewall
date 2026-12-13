@@ -38,11 +38,17 @@ use Symfony\Component\HttpFoundation\Request;
  * try {
  *     $firewall->evaluate($request);
  * } catch (ChallengeRequiredException $e) {
- *     return new Response($e->renderInterstitial($request), 200, [
- *         'Content-Type' => 'text/html; charset=utf-8',
- *     ] + NoStore::HEADERS);
+ *     $headers = ['Content-Type' => 'text/html; charset=utf-8'] + NoStore::HEADERS;
+ *     if ($e->getRetryAfter() > 0) {
+ *         $headers['Retry-After'] = (string) $e->getRetryAfter();
+ *     }
+ *
+ *     return new Response($e->renderInterstitial($request), $e->getStatusCode(), $headers);
  * }
  * ```
+ *
+ * The status is `challenge.status_code`, 200 unless configured (#531). This example used
+ * to hard-code 200, and a host that copied it keeps sending 200 whatever is set.
  *
  * `getProvider()` and `getRenderContext()` remain available for a host that wants to render
  * differently, but nothing is required to reassemble that context to get a correct result.
@@ -70,13 +76,19 @@ class ChallengeRequiredException extends FirewallException
      *   Exactly what `ChallengeProviderInterface::renderInterstitial()` expects,
      *   `provider_token` included. Typed as the interface types it: `notices`
      *   is a list, not a string (#442).
+     * @param int $statusCode
+     *   The HTTP status to send the interstitial with: `challenge.status_code`.
+     * @param int $retryAfter
+     *   Seconds for `Retry-After`, or 0 to send none.
      */
     public function __construct(
         string $message,
         ?\Throwable $previous = null,
         private readonly ?ChallengeProviderInterface $challengeProvider = null,
         private readonly string $providerName = '',
-        private readonly array $renderContext = []
+        private readonly array $renderContext = [],
+        private readonly int $statusCode = 200,
+        private readonly int $retryAfter = 0
     ) {
         parent::__construct($message, 0, $previous);
     }
@@ -104,6 +116,34 @@ class ChallengeRequiredException extends FirewallException
     public function getProviderName(): string
     {
         return $this->providerName;
+    }
+
+    /**
+     * The HTTP status to send the interstitial with (#531).
+     *
+     * `challenge.status_code`: 200 unless configured, else 403, 429 or 503. A host
+     * should send this rather than a status of its own, so every integration
+     * answers a challenge the same way.
+     *
+     * @return int
+     *   The status.
+     */
+    public function getStatusCode(): int
+    {
+        return $this->statusCode;
+    }
+
+    /**
+     * Seconds to send as `Retry-After`, or 0 for none (#531).
+     *
+     * Set with a 429 or 503 status, which mean "come back later".
+     *
+     * @return int
+     *   Seconds, or 0.
+     */
+    public function getRetryAfter(): int
+    {
+        return $this->retryAfter;
     }
 
     /**

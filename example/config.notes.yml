@@ -254,6 +254,12 @@ challenge:
   # challenged page: a pass earned on a page outside it is set for `/` instead,
   # with a warning in the log. See docs/plugins/challenges.md.
   cookie_path: /
+  # HTTP status the interstitial is sent with: 200 (the default), 403, 429 or
+  # 503; 429 and 503 add Retry-After: 60. People see the page whatever the
+  # status. A host that bills each 200 from PHP as a visit (Pantheon) doesn't
+  # bill a 403 or 429, so a challenge served as one also stops the bill. Crawlers
+  # read it as "go away" or "come back later". See docs/plugins/challenges.md.
+  status_code: 200
   # Custom request header that SPA callers can send with the same pass token
   # (read back from localStorage after a successful challenge). Set to "" to
   # disable the localStorage / header delivery path.

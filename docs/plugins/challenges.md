@@ -87,6 +87,35 @@ challenge:
 
 The pass token is the same either way, and a pass sent in `challenge.header_name` is unaffected.
 
+## The status it is sent with
+
+The interstitial is sent as **200** by default. `challenge.status_code` sends it with another status:
+
+```yaml
+challenge:
+  status_code: 429    # 200 (default), 403, 429 or 503
+```
+
+The reason is billing. Some hosts count a 200 from PHP as a visit, so a challenge stops the bot without stopping the bill. Pantheon counts a visit for each IP address and user agent per day that gets a 200-level response from PHP, and says 400-level responses don't count toward plan limits ([Measuring Site Traffic](https://docs.pantheon.io/guides/account-mgmt/traffic/measure)). Under a crawl from rotating proxy addresses, every address served an interstitial is a visit.
+
+| Status | Means | `Retry-After` | Billing on Pantheon |
+|---|---|---|---|
+| `200` | The page is here (the default) | — | Counted |
+| `403` | Forbidden | — | Not counted: a 400-level response |
+| `429` | Too many requests: come back later | `60` | Not counted: a 400-level response |
+| `503` | Unavailable for now: come back later | `60` | Not stated: Pantheon's page doesn't cover 500-level responses |
+
+What to weigh:
+
+- **People are unaffected.** Browsers render the page whatever the status, so a visitor still sees the challenge, solves it and gets the pass. The status affects only the interstitial; once a visitor has passed, they get the site's own responses.
+- **Crawlers read the status.** A 403 says forbidden. A 429 or 503 says come back later, and a crawler that keeps getting one slows down and eventually drops the URL from its index. That's what you want for the bots you challenge. But a challenge rule that catches a search engine you want indexed now does that harm sooner than a 200 interstitial would, so check that your challenge rules leave those crawlers out.
+- **Check your CDN or proxy.** One in front of the site may treat a non-2xx response differently: replace the body with an error page of its own, or retry it. The interstitial is already sent with `Cache-Control: no-store`. Pass a challenge once through the real stack after changing the status.
+- **429 is the usual choice** for a bot-facing challenge: it's a 400-level response, so Pantheon doesn't bill it, and it carries `Retry-After`. The WordPress plugin's `exception` mode sends 503 with `Retry-After: 60`; set `503` to match it exactly.
+
+`Retry-After` is 60 seconds, sent with 429 and 503 only. Any status other than these four stops the firewall from starting, and `bin/firewall-check --lint` reports it as an error. A 3xx would send the browser away from the page it has to solve, and a 204 or 304 has no body to solve.
+
+**In `mode: exception`,** send the status from `ChallengeRequiredException::getStatusCode()`, and `Retry-After` from `getRetryAfter()` when it's above 0; see [Error Handling](../reference/error-handling.md). A host that hard-codes 200 keeps sending 200 whatever is configured.
+
 ## Withdrawing a pass
 
 A pass token is stateless and HMAC-signed, so once issued it is accepted until its own `exp`. That is the property the design is built on — no shared session store, horizontal scaling for free — and it means rotating `challenge.secret` was, until 2.30.0, the only way to stop one being accepted. It re-challenges **every** legitimate visitor holding a pass in order to withdraw one.

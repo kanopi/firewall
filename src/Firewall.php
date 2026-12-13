@@ -501,6 +501,7 @@ final class Firewall
             'secret' => '',
             'cookie_name' => 'fw_challenge_pass',
             'cookie_path' => '/',
+            'status_code' => 200,
             'header_name' => 'X-Firewall-Challenge',
             'path' => '/_firewall/challenge',
             'provider_options' => [],
@@ -526,6 +527,7 @@ final class Firewall
         }
 
         $challengeConfig['cookie_path'] = self::challengeCookiePath($challengeConfig['cookie_path'] ?? '/');
+        $challengeConfig['status_code'] = self::challengeStatusCode($challengeConfig['status_code'] ?? 200);
 
         // Refused here rather than left for the page to drop, so a typo in a
         // key, or CSS that would break out of the style block, is found at
@@ -598,6 +600,56 @@ final class Firewall
         }
 
         return $path === '/' ? '/' : rtrim($path, '/');
+    }
+
+    /**
+     * Read `challenge.status_code`, refusing one the interstitial cannot be sent with (#531).
+     *
+     * 200 is the default and what every release before this one sent. The others
+     * exist because a 200 from PHP is what some hosts bill as a visit: Pantheon
+     * counts 200-level responses from PHP and not 400-level ones, so a challenge
+     * served as 200 stops a bot without stopping the bill. 403 says forbidden,
+     * 429 and 503 say come back later, and those two carry `Retry-After`.
+     *
+     * Not any status. A 3xx would send the browser away from the page it has to
+     * solve, a 204 or 304 has no body to solve, and a 401 asks for credentials.
+     *
+     * @param mixed $status
+     *   The configured value.
+     *
+     * @return int
+     *   The status.
+     *
+     * @throws ConfigurationException
+     *   When it is not one of the allowed statuses.
+     */
+    public static function challengeStatusCode(mixed $status): int
+    {
+        if (!is_int($status) || !in_array($status, self::CHALLENGE_STATUS_CODES, true)) {
+            throw new ConfigurationException(sprintf(
+                '`challenge.status_code` must be one of %s, got %s. Leave it out for 200.',
+                implode(', ', self::CHALLENGE_STATUS_CODES),
+                is_scalar($status) ? var_export($status, true) : get_debug_type($status)
+            ));
+        }
+
+        return $status;
+    }
+
+    /**
+     * `Retry-After`, in seconds, for a challenge served with `$status`.
+     *
+     * Sent with 429 and 503, which mean "come back later", and not with 200 or
+     * 403, which don't. Sixty seconds, the value the WordPress plugin already
+     * sends with its 503: long enough that a crawler honouring it backs off,
+     * short enough that a person who reloads isn't told to wait.
+     *
+     * @return int
+     *   Seconds, or 0 for no header.
+     */
+    public static function challengeRetryAfter(int $status): int
+    {
+        return in_array($status, [429, 503], true) ? self::CHALLENGE_RETRY_AFTER : 0;
     }
 
     /**
@@ -2803,6 +2855,11 @@ final class Firewall
             ]));
         }
 
+        // Read once and handed to both paths, so a host in `mode: exception`
+        // sends what this would have (#531).
+        $statusCode = is_int($this->challengeConfig['status_code'] ?? null) ? $this->challengeConfig['status_code'] : 200;
+        $retryAfter = self::challengeRetryAfter($statusCode);
+
         // Warning, matching a block (#490). It was `notice`, below the database
         // handler's default level, so on a site that relies on challenges the
         // commonest verdict was the one the log table never recorded: blocks,
@@ -2815,6 +2872,7 @@ final class Firewall
             'provider' => $challengeProvider->getName(),
             'provider_name' => $providerName,
             'ttl' => $ttl,
+            'status_code' => $statusCode,
         ]));
 
         // Before the throw and before the interstitial is written, for the same
@@ -2857,20 +2915,26 @@ final class Firewall
                 null,
                 $challengeProvider,
                 $providerName,
-                $renderContext
+                $renderContext,
+                $statusCode,
+                $retryAfter
             );
         }
 
         // @codeCoverageIgnoreStart
         $body = $challengeProvider->renderInterstitial($request, $renderContext);
 
-        http_response_code(200);
+        http_response_code($statusCode);
         if (!headers_sent()) {
             header('Content-Type: text/html; charset=utf-8');
             // A cached interstitial shares one single-use challenge between
             // every visitor to the URL, and all but the first are refused in
             // a loop (#417).
             NoStore::send();
+
+            if ($retryAfter > 0) {
+                header('Retry-After: ' . $retryAfter);
+            }
         }
 
         exit($body);
@@ -3084,6 +3148,18 @@ final class Firewall
      * adding the key changes nothing for anybody who does not set it.
      */
     private const CHALLENGE_TTL_FALLBACK = 3600;
+
+    /**
+     * The statuses `challenge.status_code` accepts (#531).
+     *
+     * @var array<int, int>
+     */
+    public const CHALLENGE_STATUS_CODES = [200, 403, 429, 503];
+
+    /**
+     * `Retry-After` sent with a challenge served as 429 or 503, in seconds.
+     */
+    public const CHALLENGE_RETRY_AFTER = 60;
 
     /**
      * The longest a challenge pass is allowed to last, in seconds.
