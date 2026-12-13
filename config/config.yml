@@ -35,8 +35,9 @@ plugins: []
 #                challenged page.
 #   status_code: HTTP status the interstitial is sent with, 100-599; 200 by
 #                default, usually 403, 429 or 503. 429 and 503 add
-#                Retry-After: 60. A host that
-#                bills 200 responses as visits (Pantheon) doesn't bill a 4xx.
+#                Retry-After. A host that bills 200 responses as visits
+#                (Pantheon) doesn't bill a 4xx.
+#   retry_after: Seconds in that Retry-After; default 60, 0 sends none.
 #   header_name: Header the interstitial JS stashes in localStorage and
 #                that SPA callers send on subsequent XHRs. Set to "" to
 #                disable the localStorage delivery path.
