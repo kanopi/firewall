@@ -1362,7 +1362,11 @@ class ConfigLinterTest extends AbstractTestCase
             '200' => [['status_code' => 200], false],
             '429' => [['status_code' => 429], false],
             '503' => [['status_code' => 503], false],
-            'a redirect' => [['status_code' => 302], true],
+            'any other status' => [['status_code' => 418], false],
+            'the lowest' => [['status_code' => 100], false],
+            'the highest' => [['status_code' => 599], false],
+            'below the range' => [['status_code' => 99], true],
+            'above the range' => [['status_code' => 600], true],
             'a string' => [['status_code' => '429'], true],
             'a list' => [['status_code' => [429]], true],
         ];
@@ -1388,7 +1392,7 @@ class ConfigLinterTest extends AbstractTestCase
 
         $this->assertSame($reported ? ['`challenge.status_code` cannot be used'] : [], $this->titles($findings, Diagnosis::ERROR));
         if ($reported) {
-            $this->assertStringContainsString('200, 403, 429, 503', (string) $this->findingFor($findings, '`challenge.status_code`'));
+            $this->assertStringContainsString('an integer from 100 to 599', (string) $this->findingFor($findings, '`challenge.status_code`'));
         }
     }
 

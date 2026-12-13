@@ -671,6 +671,10 @@ class ChallengeFlowTest extends TestCase
             '403: forbidden, nothing to retry' => [403, 0],
             '429: come back later' => [429, 60],
             '503: come back later' => [503, 60],
+            'any other status: no Retry-After' => [418, 0],
+            'a server error' => [500, 0],
+            'the lowest status' => [100, 0],
+            'the highest status' => [599, 0],
         ];
     }
 
@@ -690,11 +694,11 @@ class ChallengeFlowTest extends TestCase
     public static function invalidStatusCodeProvider(): array
     {
         return [
-            'a redirect' => [302],
-            'no body' => [204],
-            'credentials' => [401],
-            'a server error' => [500],
+            'below the range' => [99],
+            'above the range' => [600],
+            'negative' => [-200],
             'a string' => ['429'],
+            'a float' => [429.0],
             'a list' => [[429]],
             'zero' => [0],
         ];

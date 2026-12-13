@@ -603,7 +603,7 @@ final class Firewall
     }
 
     /**
-     * Read `challenge.status_code`, refusing one the interstitial cannot be sent with (#531).
+     * Read `challenge.status_code`, refusing anything that is not an HTTP status (#531).
      *
      * 200 is the default and what every release before this one sent. The others
      * exist because a 200 from PHP is what some hosts bill as a visit: Pantheon
@@ -611,8 +611,11 @@ final class Firewall
      * served as 200 stops a bot without stopping the bill. 403 says forbidden,
      * 429 and 503 say come back later, and those two carry `Retry-After`.
      *
-     * Not any status. A 3xx would send the browser away from the page it has to
-     * solve, a 204 or 304 has no body to solve, and a 401 asks for credentials.
+     * Any status from 100 to 599 is accepted, the range RFC 9110 gives status
+     * codes; the choice is the site's. Some are poor ones: a 3xx with no
+     * `Location`, a 204 or 304 has no page a browser will show, and a 401 asks
+     * for credentials. The documentation says so; the firewall doesn't refuse
+     * them.
      *
      * @param mixed $status
      *   The configured value.
@@ -621,14 +624,15 @@ final class Firewall
      *   The status.
      *
      * @throws ConfigurationException
-     *   When it is not one of the allowed statuses.
+     *   When it is not an integer from 100 to 599.
      */
     public static function challengeStatusCode(mixed $status): int
     {
-        if (!is_int($status) || !in_array($status, self::CHALLENGE_STATUS_CODES, true)) {
+        if (!is_int($status) || $status < self::CHALLENGE_STATUS_MIN || $status > self::CHALLENGE_STATUS_MAX) {
             throw new ConfigurationException(sprintf(
-                '`challenge.status_code` must be one of %s, got %s. Leave it out for 200.',
-                implode(', ', self::CHALLENGE_STATUS_CODES),
+                '`challenge.status_code` must be an HTTP status code, an integer from %d to %d, got %s. Leave it out for 200.',
+                self::CHALLENGE_STATUS_MIN,
+                self::CHALLENGE_STATUS_MAX,
                 is_scalar($status) ? var_export($status, true) : get_debug_type($status)
             ));
         }
@@ -3150,11 +3154,14 @@ final class Firewall
     private const CHALLENGE_TTL_FALLBACK = 3600;
 
     /**
-     * The statuses `challenge.status_code` accepts (#531).
-     *
-     * @var array<int, int>
+     * The lowest status `challenge.status_code` accepts (#531): RFC 9110's range.
      */
-    public const CHALLENGE_STATUS_CODES = [200, 403, 429, 503];
+    public const CHALLENGE_STATUS_MIN = 100;
+
+    /**
+     * The highest status `challenge.status_code` accepts (#531).
+     */
+    public const CHALLENGE_STATUS_MAX = 599;
 
     /**
      * `Retry-After` sent with a challenge served as 429 or 503, in seconds.

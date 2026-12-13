@@ -121,7 +121,7 @@ class ChallengeRequiredException extends FirewallException
     /**
      * The HTTP status to send the interstitial with (#531).
      *
-     * `challenge.status_code`: 200 unless configured, else 403, 429 or 503. A host
+     * `challenge.status_code`: 200 unless configured, else any status from 100 to 599. A host
      * should send this rather than a status of its own, so every integration
      * answers a challenge the same way.
      *
